@@ -1,0 +1,194 @@
+//! Parsed reconstruction plans and macroblock-major coefficient storage.
+
+use alloc::vec::Vec;
+
+use crate::types::{
+    BandPresence, ByteRange, DecodeScale, ImageInfo, JxrError, JxrErrorKind, OverlapMode, Rect,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PredictionMode {
+    None,
+    FromLeft,
+    FromTop,
+    FromTopLeft,
+}
+
+/// Quantization steps selected for one macroblock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct QuantizerSet {
+    pub dc: u32,
+    pub low_pass: u32,
+    pub high_pass: u32,
+}
+
+/// Structure-of-arrays metadata of the macroblocks of a coefficient arena.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MacroblockMetadata {
+    pub coefficient_offsets: Vec<u32>,
+    pub quantizers: Vec<QuantizerSet>,
+    pub bands: Vec<BandPresence>,
+    /// Macroblock column in the extended coded plane.
+    pub coded_x: Vec<u32>,
+    /// Macroblock row in the extended coded plane.
+    pub coded_y: Vec<u32>,
+}
+
+impl MacroblockMetadata {
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.coefficient_offsets.len()
+    }
+
+    pub fn validate(&self, coefficient_count: usize) -> Result<(), JxrError> {
+        let expected = self.len();
+        let lengths = [
+            self.quantizers.len(),
+            self.bands.len(),
+            self.coded_x.len(),
+            self.coded_y.len(),
+        ];
+        if lengths.iter().any(|&length| length != expected) {
+            return Err(JxrError::new(
+                JxrErrorKind::InternalInvariant,
+                "macroblock metadata lengths",
+            ));
+        }
+        if self.coefficient_offsets.iter().any(|&offset| {
+            usize::try_from(offset).map_or(true, |offset| offset > coefficient_count)
+        }) {
+            return Err(JxrError::new(
+                JxrErrorKind::InvalidSyntax,
+                "coefficient offset",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Location of a plane within a coefficient arena.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CoefficientPlane {
+    pub coefficient_offset: usize,
+    pub coefficient_count: usize,
+    pub macroblock_offset: usize,
+    pub macroblock_count: usize,
+    /// Number of 4-sample blocks across one component macroblock.
+    pub block_columns: u8,
+    /// Number of 4-sample blocks down one component macroblock.
+    pub block_rows: u8,
+}
+
+/// Macroblock-major signed coefficients plus their reconstruction metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CoefficientArena {
+    pub coefficients: Vec<i32>,
+    pub macroblocks: MacroblockMetadata,
+    pub planes: Vec<CoefficientPlane>,
+}
+
+impl CoefficientArena {
+    /// Bytes of storage held, by capacity.
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        let metadata = &self.macroblocks;
+        let sizes = [
+            self.coefficients.capacity() * size_of::<i32>(),
+            self.planes.capacity() * size_of::<CoefficientPlane>(),
+            metadata.coefficient_offsets.capacity() * size_of::<u32>(),
+            metadata.quantizers.capacity() * size_of::<QuantizerSet>(),
+            metadata.bands.capacity() * size_of::<BandPresence>(),
+            metadata.coded_x.capacity() * size_of::<u32>(),
+            metadata.coded_y.capacity() * size_of::<u32>(),
+        ];
+        sizes.iter().fold(0, |sum, size| sum.saturating_add(*size))
+    }
+
+    pub fn validate(&self) -> Result<(), JxrError> {
+        validate_coefficient_contract(self.coefficients.len(), &self.macroblocks, &self.planes)
+    }
+}
+
+fn validate_coefficient_contract(
+    coefficient_count: usize,
+    macroblocks: &MacroblockMetadata,
+    planes: &[CoefficientPlane],
+) -> Result<(), JxrError> {
+    macroblocks.validate(coefficient_count)?;
+    for plane in planes {
+        if !(1..=4).contains(&plane.block_columns) || !(1..=4).contains(&plane.block_rows) {
+            return Err(JxrError::new(
+                JxrErrorKind::InternalInvariant,
+                "coefficient plane block geometry",
+            ));
+        }
+        check_range(
+            plane.coefficient_offset,
+            plane.coefficient_count,
+            coefficient_count,
+            "coefficient plane range",
+        )?;
+        check_range(
+            plane.macroblock_offset,
+            plane.macroblock_count,
+            macroblocks.len(),
+            "macroblock plane range",
+        )?;
+    }
+    Ok(())
+}
+
+fn check_range(
+    offset: usize,
+    length: usize,
+    available: usize,
+    operation: &'static str,
+) -> Result<(), JxrError> {
+    let end = offset
+        .checked_add(length)
+        .ok_or_else(|| JxrError::arithmetic(operation))?;
+    if end > available {
+        Err(JxrError::new(JxrErrorKind::InternalInvariant, operation))
+    } else {
+        Ok(())
+    }
+}
+
+/// Per-plane reconstruction geometry and boundary policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanePlan {
+    pub width: u32,
+    pub height: u32,
+    pub macroblocks_x: u32,
+    pub macroblocks_y: u32,
+    pub overlap: OverlapMode,
+    pub coefficient_plane: usize,
+}
+
+/// Independently located compressed tile and its affected output region.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TilePlan {
+    pub packet_range: ByteRange,
+    pub output_region: Rect,
+    pub macroblock_start: u32,
+    pub macroblock_count: u32,
+    pub hard_boundaries: bool,
+    /// Whether this tile intersects the requested reconstruction window.
+    pub required_for_reconstruction: bool,
+}
+
+/// Device-neutral result of parse and resource planning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedPlan {
+    pub info: ImageInfo,
+    pub codestream_range: ByteRange,
+    pub primary: PlanePlan,
+    pub alpha: Option<PlanePlan>,
+    pub tiles: Vec<TilePlan>,
+    /// Requested region in full-resolution source coordinates.
+    pub output_region: Rect,
+    /// Actual output region in the selected native-resolution coordinate grid.
+    pub decoded_region: Rect,
+    pub scale: DecodeScale,
+    pub coefficient_bytes: usize,
+}

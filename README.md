@@ -33,13 +33,18 @@ n-component) are refused with `Error::Unsupported`, and `read_header` reports th
 
 - `read_header` gives the size, pixel format, sample type, alpha, tiling, overlap and bitstream
   mode without decoding anything.
-- `Decoder::decode_into` writes 8-bit samples and `Decoder::decode_into_u16` 9 to 16 bits (BGR48,
-  Gray16, RGBA64), into your buffer, with a stride.
+- `Decoder::decode_into` writes 8-bit samples (and refuses deeper images). `Decoder::decode_into_u16`
+  writes `u16` samples of an image of any depth (BGR48, Gray16, RGBA64, and BGR24 too), in the
+  image's own range: `b` bits give 0 to `2^b - 1`, not scaled to 16 bits. An 8-bit image comes out
+  as `decode_into`'s samples widened, scales and regions included. Both write into your buffer,
+  with a stride.
 - `DecodeOptions::region` decodes a region. Reduced scales of 1/4 (DC and low-pass bands) and 1/16
   (DC band) read and keep only those bands, in frequency-mode streams. They are jxr's: a sample
   stands for a block or a macroblock. jxrlib's thumbnails use another filter, and on Zeiss tiles
   the two differ by at most 3 levels of 255.
-- A `Decoder` keeps its working memory between decodes. It never starts a thread: tiles are
+- A `Decoder` keeps its working memory between decodes, up to `Limits::max_retained` (256 MiB by
+  default): a decode that leaves more, or that fails, frees it. `Decoder::shrink` frees it on
+  demand and `Decoder::retained_bytes` tells what is kept. It never starts a thread: tiles are
   independent, so you decode them in parallel with one `Decoder` per thread.
 - Orientation is not applied: the pixels come in coded order.
 
