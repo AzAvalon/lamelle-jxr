@@ -51,6 +51,17 @@ Results go to `--out`: `cells.tsv` (one line per measured cell), `results.md` (t
 and the metrics `ms_per_tile`, `mpx_per_s`, `x_vs_jxr` and `rss_peak_mib`) and `results.jsonl`.
 The times are per file; `mpx_per_s` counts the pixels of the picture each scale gives.
 
+## Pull requests
+
+A pull request carrying the label `bench` runs `make bench-self` (and `make bench-self-wasm`)
+instead of the comparison: lamelle-jxr of the pull request against its base (`BASE`, the merge
+commit's first parent), no other library, on a few corpora (`BENCH_SELF_CORPORA`). Both builds are
+externals of one `run`; each round measures base, pr, pr, base (rows `base-<kernel>`,
+`pr-<kernel>`, and `.2` for the second pass), on one runner. `bench/ci/ab.py` reports PR / base per
+corpus and kernel and flags a cell only past a noise bound; the `report` job puts it in the job
+summary and in one comment on the pull request, replaced on each run. A run by hand takes the
+inputs `mode`, `base` and `reps`.
+
 ## WebAssembly
 
 `make bench-wasm` builds the bench binary for wasm32-wasip1 three times (with simd128, with
