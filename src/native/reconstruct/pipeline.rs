@@ -526,21 +526,25 @@ pub(super) fn dequantize_high_pass_into(
     // Each value with its bits inverted when negative is its magnitude,
     // less one for a negative value: their OR bounds every magnitude.
     let mut lanes = [0_i32; 4];
-    for (block, coefficients) in blocks.iter().enumerate() {
-        let origin = block / block_columns * 4 * width + (column + block % block_columns) * 4;
-        let mut values = if coded { *coefficients } else { [0; 16] };
-        values[0] = 0;
-        for (line, values) in values.as_chunks::<4>().0.iter().enumerate() {
-            let start = origin + line * width;
-            let samples: &mut [i32; 4] = rows
-                .get_mut(start..start + 4)
-                .and_then(|samples| samples.try_into().ok())
-                .ok_or(ReconstructionError::InvalidPlaneGeometry(
-                    "high-pass block line",
-                ))?;
-            for ((sample, &value), lane) in samples.iter_mut().zip(values).zip(&mut lanes) {
-                *lane |= value ^ (value >> 31);
-                *sample = value.wrapping_mul(multiplier);
+    // Blocks are walked row by row: no division per block, which is a slow
+    // instruction on aarch64.
+    for (block_row, row_blocks) in blocks.chunks(block_columns).enumerate() {
+        for (block_column, coefficients) in row_blocks.iter().enumerate() {
+            let origin = block_row * 4 * width + (column + block_column) * 4;
+            let mut values = if coded { *coefficients } else { [0; 16] };
+            values[0] = 0;
+            for (line, values) in values.as_chunks::<4>().0.iter().enumerate() {
+                let start = origin + line * width;
+                let samples: &mut [i32; 4] = rows
+                    .get_mut(start..start + 4)
+                    .and_then(|samples| samples.try_into().ok())
+                    .ok_or(ReconstructionError::InvalidPlaneGeometry(
+                        "high-pass block line",
+                    ))?;
+                for ((sample, &value), lane) in samples.iter_mut().zip(values).zip(&mut lanes) {
+                    *lane |= value ^ (value >> 31);
+                    *sample = value.wrapping_mul(multiplier);
+                }
             }
         }
     }
