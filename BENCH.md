@@ -118,6 +118,28 @@ Reduced scales are jxr's filter, not jxrlib's: on the Zeiss tiles the two pictur
 most 3 levels of 255. lamelle-jxr's 1/16 is DC-only and keeps no full-size buffer; it is slower
 than jxrlib on the small Zeiss tiles and on images with overlap 2 (whose DC is filtered).
 
+## Latest run: x86-64, arm64 and WebAssembly against every decoder
+
+A later run on the same machines (3 rounds, so differences under about 5% are noise) measured the
+code after the aarch64 work, with lamelle-jxr from `develop` beside it. The whole matrix, with the
+bytes check of every cell, is [bench/results/aws/matrix.md](bench/results/aws/matrix.md). On x86-64
+and WebAssembly, `develop` and the new code are the same speed; on aarch64, bgr48, gray16, rgb48,
+chroma and gray8 decode 11% to 46% faster. lamelle-jxr's bytes equal jxr's in every cell.
+
+lamelle-jxr is faster than jxr, petunia-jpeg-xr and openreadout-jpegxr in every cell except these:
+
+| Platform | Corpus | Scale | Against | lamelle-jxr | Competitor | Ratio |
+|---|---|---|---|---:|---:|---:|
+| x86-64 | syn-chroma | 1/16 | jxrlib | 1.01 ms | 0.66 ms | x0.66 |
+| x86-64 | zeiss-small | 1/4 | jxrlib | 1.39 ms | 1.08 ms | x0.77 |
+| arm64 | syn-chroma | 1/16 | jxrlib | 1.10 ms | 0.67 ms | x0.62 |
+| arm64 | zeiss-small | 1/4 | jxrlib | 1.55 ms | 1.17 ms | x0.75 |
+| arm64 | zeiss-small | full | petunia-jpeg-xr | 6.46 ms | 5.83 ms | x0.90 |
+| WebAssembly (simd128) | zeiss-small | full | petunia-jpeg-xr | 7.54 ms | 6.99 ms | x0.93 |
+
+The cells within noise (x0.95 to x0.97 against jxrlib at 1/4 on the large Zeiss tiles) are left
+out. These gaps are on small images and at reduced scales; they are the next thing to improve.
+
 ## How to run it
 
 `make pull-corpus` downloads the corpora (it needs read access to the bucket, `R2_BUCKET` and the
