@@ -90,6 +90,76 @@ pub(crate) fn refine_flex_block(
     Ok(())
 }
 
+/// The flexbits of the fifteen HP positions of each block of `coefficients`
+/// whose index `order` lists, in that order, where the packet holds the most
+/// bits they can take: each position becomes its VLC-coded part shifted past
+/// `model_bits`, plus its refinement. Returns whether a position left `i32`
+/// (wrapped, as the caller then discards the blocks), or `None`, having read
+/// and changed nothing, where the packet may end first, where there are no
+/// flexbits to read, or for widths it does not take: the block by block
+/// reads then take over.
+///
+/// The read position is the only state carried from one position to the
+/// next, and each read is a single unaligned 64-bit load: no check of the
+/// packet end per position.
+pub(crate) fn refine_flex_blocks(
+    reader: &mut PacketBitReader<'_>,
+    coefficients: &mut [i32; 256],
+    order: &[usize],
+    model_bits: u8,
+    trim_flexbits: u8,
+) -> Option<bool> {
+    if model_bits > 15 || trim_flexbits > 15 {
+        return None;
+    }
+    let bits = model_bits.saturating_sub(trim_flexbits);
+    if bits == 0 {
+        return None;
+    }
+    // At most `bits` and a sign bit per position.
+    let most = order.len() * 15 * (usize::from(bits) + 1);
+    let (bytes, mut position) = reader.unread_window(most)?;
+    let (bits, trim, shift) = (
+        u32::from(bits),
+        u32::from(trim_flexbits),
+        u32::from(model_bits),
+    );
+    let blocks = coefficients.as_chunks_mut::<16>().0;
+    let mut overflowed = false;
+    for &block in order {
+        let block = &mut blocks[block];
+        // Three positions take at most 48 bits: one load serves them, and
+        // the next load does not wait on each position's width.
+        for positions in TRANSPOSE[1..].as_chunks::<3>().0 {
+            let byte = position / 8;
+            let mut window = bytes[byte..byte + 8]
+                .try_into()
+                .map_or(0, u64::from_be_bytes)
+                << (position % 8);
+            for &index in positions {
+                // `bits` is 1 to 15: the magnitude, then the bit after it.
+                let magnitude = (window >> (64 - bits)) as i32;
+                let next_bit = ((window << bits) >> 63) as i32;
+                let part = block[index];
+                // A part of zero takes its sign from the bit after a non-zero
+                // magnitude; any other part gives its own. Masks, not
+                // branches: the parts and the bits are data.
+                let explicit = part == 0 && magnitude != 0;
+                let negative = (part >> 31) | -(i32::from(explicit) & next_bit);
+                let refinement = ((magnitude ^ negative) - negative) << trim;
+                let (value, overflow) = (part << shift).overflowing_add(refinement);
+                block[index] = value;
+                overflowed |= overflow;
+                let consumed = bits + u32::from(explicit);
+                window <<= consumed;
+                position += consumed as usize;
+            }
+        }
+    }
+    reader.advance_to(position);
+    Some(overflowed)
+}
+
 /// [`decode_flex`] for widths of at most 15 bits, served from the reader cache.
 #[inline]
 fn decode_flex_fast(
@@ -170,8 +240,72 @@ pub fn decode_lp_refinement_at(
 
 #[cfg(test)]
 mod tests {
-    use super::decode_flex;
+    use super::{decode_flex, refine_flex_block, refine_flex_blocks};
     use crate::native::entropy::PacketBitReader;
+
+    #[test]
+    fn macroblock_flexbits_match_block_by_block() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            state >> 33
+        };
+        let bytes: Vec<u8> = (0..4096).map(|_| next().to_le_bytes()[0]).collect();
+        let order: Vec<usize> = (0..16).rev().collect();
+        for model_bits in 0..=15_u8 {
+            for trim_flexbits in 0..=15_u8 {
+                let mut parts = [0_i32; 256];
+                for part in &mut parts {
+                    // Mostly zero parts, which take their sign from the stream.
+                    *part = match next() % 4 {
+                        0 => i32::try_from(next() % 64).unwrap() - 32,
+                        _ => 0,
+                    };
+                }
+                let mut fast = parts;
+                let mut reader = PacketBitReader::new(&bytes);
+                let result =
+                    refine_flex_blocks(&mut reader, &mut fast, &order, model_bits, trim_flexbits);
+                if model_bits <= trim_flexbits {
+                    assert_eq!(result, None);
+                    continue;
+                }
+                assert_eq!(result, Some(false));
+                let mut slow = parts;
+                let mut expected = PacketBitReader::new(&bytes);
+                let shift = u32::from(model_bits);
+                for &block in &order {
+                    let block = (&mut slow[block * 16..block * 16 + 16]).try_into().unwrap();
+                    refine_flex_block(
+                        &mut expected,
+                        block,
+                        model_bits,
+                        trim_flexbits,
+                        |part, refinement| *part = (*part << shift) + refinement,
+                    )
+                    .unwrap();
+                }
+                assert_eq!(fast, slow, "model bits {model_bits}, trim {trim_flexbits}");
+                assert_eq!(reader.bit_position(), expected.bit_position());
+            }
+        }
+    }
+
+    #[test]
+    fn macroblock_flexbits_leave_the_packet_end_to_the_block_reads() {
+        let bytes = [0xff_u8; 64];
+        let mut parts = [0_i32; 256];
+        let mut reader = PacketBitReader::new(&bytes);
+        let order: Vec<usize> = (0..16).collect();
+        assert_eq!(
+            refine_flex_blocks(&mut reader, &mut parts, &order, 4, 0),
+            None
+        );
+        assert_eq!(reader.bit_position(), 0);
+        assert_eq!(parts, [0; 256]);
+    }
 
     #[test]
     fn flex_sign_follows_vlc_part_or_explicit_sign() {

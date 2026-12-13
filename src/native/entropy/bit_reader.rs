@@ -131,6 +131,27 @@ impl<'a> PacketBitReader<'a> {
         true
     }
 
+    /// The packet's bytes and the read position, where at least `bits` more
+    /// bits are left and the eight bytes from the byte of every one of them
+    /// are within the bytes: a caller then reads them itself, with one
+    /// 64-bit load each, and moves on with [`Self::advance_to`]. `None` near
+    /// the end of the packet.
+    #[inline]
+    pub(crate) fn unread_window(&self, bits: usize) -> Option<(&'a [u8], usize)> {
+        let end = self.bit_position.checked_add(bits)?;
+        (end <= self.bit_length && end / 8 + 8 <= self.bytes.len())
+            .then_some((self.bytes, self.bit_position))
+    }
+
+    /// Moves the read position forward to `bit_position`, within the bits
+    /// [`Self::unread_window`] granted.
+    #[inline]
+    pub(crate) fn advance_to(&mut self, bit_position: usize) {
+        debug_assert!(self.bit_position <= bit_position && bit_position <= self.bit_length);
+        self.bit_position = bit_position;
+        self.refill();
+    }
+
     /// Reads a `bits`-wide magnitude followed, when `signed` and non-zero, by its sign bit.
     ///
     /// Returns the magnitude and whether the sign bit was set. Returns `None`
