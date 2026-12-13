@@ -18,7 +18,7 @@ pub use coefficients::{
 pub(crate) use coefficients::{decode_hp_block, decode_lp_block};
 pub use error::EntropyError;
 pub use model::{CoefficientModel, ColourModel};
-pub(crate) use refinement::refine_flex_block;
 pub use refinement::{decode_lp_refinement, decode_lp_refinement_at};
+pub(crate) use refinement::{refine_flex_block, refine_flex_blocks};
 pub use scan::{AdaptiveHpScan, AdaptiveLpScan, HpScanDirection};
 pub(crate) use vlc::{PrefixTable, decode as decode_prefix};

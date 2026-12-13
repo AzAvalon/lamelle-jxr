@@ -1,6 +1,6 @@
 //! The block order and block completion of the high-pass band.
 
-use crate::native::entropy::{PacketBitReader, refine_flex_block};
+use crate::native::entropy::{PacketBitReader, refine_flex_block, refine_flex_blocks};
 
 use super::{ComponentGeometry, TileDecodeError};
 
@@ -86,6 +86,15 @@ pub(super) fn refine_blocks(
     model_bits: u8,
     trim_flexbits: u8,
 ) -> Result<(), TileDecodeError> {
+    if let Some(overflowed) =
+        refine_flex_blocks(flexbits, coefficients, order, model_bits, trim_flexbits)
+    {
+        return if overflowed {
+            Err(REFINEMENT_OVERFLOW)
+        } else {
+            Ok(())
+        };
+    }
     let blocks = coefficients.as_chunks_mut::<16>().0;
     for &block in order {
         refine_block(flexbits, &mut blocks[block], model_bits, trim_flexbits)?;
