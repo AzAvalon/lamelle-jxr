@@ -156,7 +156,7 @@ mod x86 {
     }
 }
 
-/// NEON, 8 pixels a step.
+/// NEON, 16 pixels a step, then 8.
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::multiple_unsafe_ops_per_block)]
 fn neon([y, u, v]: [&[i32]; 3], out: &mut [u8], reverse: bool, scale: Scale8) -> (usize, u32) {
@@ -175,6 +175,67 @@ fn neon([y, u, v]: [&[i32]; 3], out: &mut [u8], reverse: bool, scale: Scale8) ->
     };
     // SAFETY: as above.
     let mut bits = unsafe { vdupq_n_u32(0) };
+    let half = |plane: &[i32], at: usize| {
+        // SAFETY: `plane` has 4 values from `at`: one load within it.
+        unsafe { vld1q_s32(plane[at..at + 4].as_ptr()) }
+    };
+    let convert = |yy: int32x4_t, uu: int32x4_t, vv: int32x4_t| {
+        // SAFETY: NEON is part of the target.
+        unsafe {
+            let magnitude = vorrq_u32(
+                vreinterpretq_u32_s32(vabsq_s32(yy)),
+                vorrq_u32(
+                    vreinterpretq_u32_s32(vabsq_s32(uu)),
+                    vreinterpretq_u32_s32(vabsq_s32(vv)),
+                ),
+            );
+            let t = vnegq_s32(uu);
+            let green = vsubq_s32(yy, vshrq_n_s32::<1>(t));
+            let red = vsubq_s32(vaddq_s32(t, green), vsubq_s32(vv, vshrq_n_s32::<1>(vv)));
+            let blue = vaddq_s32(vv, red);
+            let (first, last) = if reverse { (blue, red) } else { (red, blue) };
+            let [first, green, last] = [first, green, last].map(|c| {
+                let c = vshlq_s32(vshlq_s32(vaddq_s32(c, add), shift), post);
+                vmovn_s32(vminq_s32(vmaxq_s32(c, zero), maximum))
+            });
+            (magnitude, [first, green, last])
+        }
+    };
+    // The 8 pixels of `y`, `u` and `v` from `at`, as three channels of bytes,
+    // with the OR of their magnitudes added to `bits`.
+    let mut eight = |[yy, uu, vv]: [&[i32]; 3], at: usize| {
+        let (m0, low) = convert(half(yy, at), half(uu, at), half(vv, at));
+        let (m1, high) = convert(half(yy, at + 4), half(uu, at + 4), half(vv, at + 4));
+        // SAFETY: NEON is part of the target.
+        unsafe {
+            bits = vorrq_u32(bits, vorrq_u32(m0, m1));
+            [0, 1, 2].map(|c| vqmovun_s16(vcombine_s16(low[c], high[c])))
+        }
+    };
+    // 16 pixels a step: one interleaving store of three full vectors.
+    while done + 16 <= pixels {
+        let (Some(yy), Some(uu), Some(vv), Some(target)) = (
+            y.get(done..done + 16),
+            u.get(done..done + 16),
+            v.get(done..done + 16),
+            out.get_mut(done * 3..done * 3 + 48),
+        ) else {
+            break;
+        };
+        let low = eight([yy, uu, vv], 0);
+        let high = eight([yy, uu, vv], 8);
+        // SAFETY: NEON is part of the target.
+        let channels = unsafe {
+            uint8x16x3_t(
+                vcombine_u8(low[0], high[0]),
+                vcombine_u8(low[1], high[1]),
+                vcombine_u8(low[2], high[2]),
+            )
+        };
+        // SAFETY: `target` has 48 bytes, which the interleaving store writes.
+        unsafe { vst3q_u8(target.as_mut_ptr(), channels) };
+        done += 16;
+    }
     while done + 8 <= pixels {
         let (Some(yy), Some(uu), Some(vv), Some(target)) = (
             y.get(done..done + 8),
@@ -184,45 +245,9 @@ fn neon([y, u, v]: [&[i32]; 3], out: &mut [u8], reverse: bool, scale: Scale8) ->
         ) else {
             break;
         };
-        let half = |plane: &[i32], at: usize| {
-            // SAFETY: `plane` has 8 values: two loads of 4 within it.
-            unsafe { vld1q_s32(plane.as_ptr().add(at)) }
-        };
-        let convert = |yy: int32x4_t, uu: int32x4_t, vv: int32x4_t| {
-            // SAFETY: NEON is part of the target.
-            unsafe {
-                let magnitude = vorrq_u32(
-                    vreinterpretq_u32_s32(vabsq_s32(yy)),
-                    vorrq_u32(
-                        vreinterpretq_u32_s32(vabsq_s32(uu)),
-                        vreinterpretq_u32_s32(vabsq_s32(vv)),
-                    ),
-                );
-                let t = vnegq_s32(uu);
-                let green = vsubq_s32(yy, vshrq_n_s32::<1>(t));
-                let red = vsubq_s32(vaddq_s32(t, green), vsubq_s32(vv, vshrq_n_s32::<1>(vv)));
-                let blue = vaddq_s32(vv, red);
-                let (first, last) = if reverse { (blue, red) } else { (red, blue) };
-                let [first, green, last] = [first, green, last].map(|c| {
-                    let c = vshlq_s32(vshlq_s32(vaddq_s32(c, add), shift), post);
-                    vmovn_s32(vminq_s32(vmaxq_s32(c, zero), maximum))
-                });
-                (magnitude, [first, green, last])
-            }
-        };
-        let (m0, low) = convert(half(yy, 0), half(uu, 0), half(vv, 0));
-        let (m1, high) = convert(half(yy, 4), half(uu, 4), half(vv, 4));
-        // SAFETY: NEON is part of the target.
-        let channels = unsafe {
-            bits = vorrq_u32(bits, vorrq_u32(m0, m1));
-            uint8x8x3_t(
-                vqmovun_s16(vcombine_s16(low[0], high[0])),
-                vqmovun_s16(vcombine_s16(low[1], high[1])),
-                vqmovun_s16(vcombine_s16(low[2], high[2])),
-            )
-        };
+        let [first, green, last] = eight([yy, uu, vv], 0);
         // SAFETY: `target` has 24 bytes, which the interleaving store writes.
-        unsafe { vst3_u8(target.as_mut_ptr(), channels) };
+        unsafe { vst3_u8(target.as_mut_ptr(), uint8x8x3_t(first, green, last)) };
         done += 8;
     }
     let mut lanes = [0_u32; 4];
