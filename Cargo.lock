@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle-jxr-bench"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "jxr",
  "lamelle-jxr",

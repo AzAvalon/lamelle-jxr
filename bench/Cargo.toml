@@ -1,6 +1,6 @@
 [package]
 name = "lamelle-jxr-bench"
-version = "0.0.0"
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -14,7 +14,7 @@ workspace = true
 # lamelle-jxr, the jxr crate it derives from, petunia's (MPL-2.0, a dependency of this unpublished
 # crate only: deny.toml) and openreadout's, lamelle's decoder today.
 [dependencies]
-lamelle-jxr = { path = ".." }
+lamelle-jxr = { path = ".." , version = "0.1.0" }
 jxr = { version = "0.5", default-features = false }
 petunia-jpeg-xr = { version = "0.1" }
 openreadout-jpegxr = { version = "0.4", default-features = false }
