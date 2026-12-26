@@ -19,6 +19,7 @@ what it does, so `make <target>` on your machine reproduces a CI job.
 make lint          # rustfmt, clippy on every feature set, rustdoc
 make test          # the unit and integration tests, then the doc tests
 make test-isa      # the tests with the vector kernels capped (LAMELLE_JXR_SIMD)
+make check-stack   # the AVX2 and AVX-512 kernels keep their vectors aligned on the stack (needs objdump)
 make pre-commit    # the commit hooks on the whole tree
 make lint-bench    # clippy on the benchmark crate (bench/)
 ```

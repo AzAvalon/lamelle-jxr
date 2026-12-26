@@ -7,7 +7,7 @@ SHELL := /bin/bash
 # The pinned nightly of the CI image (cargo-fuzz), else the latest
 NIGHTLY ?= $(or $(RUST_NIGHTLY),nightly)
 
-.PHONY: fmt lint lint-bench rules hack check-targets audit pre-commit test test-isa test-wasm test-baseline-cpu test-32bit fuzz-build fuzz asan msan miri coverage pull-corpus check-corpus bench bench-wasm bench-site bench-pages bench-preview bench-self bench-self-wasm bench-report
+.PHONY: fmt lint lint-bench rules hack check-targets audit pre-commit test test-isa test-wasm test-baseline-cpu check-stack test-32bit fuzz-build fuzz asan msan miri coverage pull-corpus check-corpus bench bench-wasm bench-site bench-pages bench-preview bench-self bench-self-wasm bench-report
 
 ## Formats the code (`make lint` checks it).
 fmt:
@@ -28,6 +28,7 @@ lint-bench:
 ## The scripts of the bench site and of the pull request report, and their tests (no build).
 rules:
 	cd bench/ci && python3 -m unittest -q test_pages test_ab
+	cd tools && python3 -B -m unittest -q test_stack_guard
 
 ## Every Cargo feature builds alone.
 hack:
@@ -81,8 +82,14 @@ test-wasm:
 	done
 
 ## x86-64 without the repository's x86-64-v3 default (.cargo/config.toml).
-test-baseline-cpu:
+test-baseline-cpu: check-stack
 	RUSTFLAGS="-C target-cpu=x86-64" cargo nextest run -p lamelle-jxr --all-features --no-fail-fast
+
+## The AVX2 and AVX-512 kernels keep no vector on the stack where it could cross a cache line
+## (x86-64). With the x86-64 baseline they are the only functions with vectors of 32 bytes or more.
+check-stack:
+	RUSTFLAGS="-C target-cpu=x86-64" CARGO_PROFILE_RELEASE_LTO=off cargo build --release --locked -p lamelle-jxr --features avx512 --target-dir target/check-stack
+	tools/stack-guard.py --avx512 target/check-stack/release/liblamelle_jxr.rlib
 
 ## The tests on i686 Linux, a 32-bit target (needs gcc-multilib).
 test-32bit:

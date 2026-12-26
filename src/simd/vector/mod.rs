@@ -1,6 +1,9 @@
 //! The vectors of each instruction set: the lanes of the block operators ([`super::lanes`]) and
 //! the 8-bit output stores ([`super::pack`]).
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use core::{hint::black_box, mem::MaybeUninit};
+
 // In the backends, one `unsafe` block is one vector operation: the precondition of every call in
 // it is the same, that the processor has the instruction set, which the module's `cfg` (or the
 // `Avx2` or `Avx512` value) guarantees. Loads and stores, which also need their bounds, are blocks
@@ -37,6 +40,20 @@ pub(crate) use neon::Neon;
 pub(crate) use sse2::Sse2;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub(crate) use wasm::Wasm;
+
+/// Aligns the stack frame of the AVX2 or AVX-512 function that calls it to 64 bytes, a cache line.
+/// The compiler keeps there the vectors it has no register for, and by itself aligns the frame to
+/// 16 bytes only: such a vector may then cross a page, which costs many cycles at each access.
+/// Where it lands depends on what the callers and the libraries put on the stack, so the same code
+/// is fast in one program and slow in another. `make check-stack` checks the frames.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[inline(always)]
+pub(crate) fn align_frame() {
+    #[repr(align(64))]
+    struct Line(MaybeUninit<[u8; 64]>);
+    // The compiler must give the place to `black_box`, so it aligns the frame.
+    black_box(&Line(MaybeUninit::uninit()).0);
+}
 
 /// The sixteen samples of a row of a group of four blocks, from column `x`.
 #[inline(always)]

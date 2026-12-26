@@ -3,6 +3,8 @@
 //! decode, so what the wrapping add stores for it is never seen).
 
 use super::isa::Isa;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use super::vector::align_frame;
 
 /// Stores the samples of `source` into `target` (as long), and returns the largest; the vector
 /// part of the row only: `None` when there are no vectors, else the samples stored (a multiple of
@@ -22,6 +24,7 @@ pub(crate) fn pack_u8(
         addition: i32,
         shift: u32,
     ) -> (usize, i32) {
+        align_frame();
         x86::avx2(source, target, addition, shift)
     }
     match Isa::current() {
