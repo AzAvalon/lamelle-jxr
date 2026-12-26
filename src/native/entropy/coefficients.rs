@@ -220,7 +220,6 @@ pub(crate) fn decode_hp_block(
 /// them: each block's high-pass positions are cleared, then decoded. Returns
 /// the coefficients decoded, or `None`, having read and changed nothing,
 /// where the packet may end first.
-#[expect(clippy::too_many_arguments, reason = "the state of one tile's band")]
 #[inline(never)]
 pub(crate) fn decode_hp_blocks(
     reader: &mut PacketBitReader<'_>,
@@ -846,21 +845,22 @@ mod tests {
                 coded,
             )
             .unwrap();
-            let one_by_one = (0..16)
-                .filter(|nth| coded & (1 << nth) != 0)
-                .try_fold(0, |count, nth| {
-                    let output = &mut expected[order[nth]];
-                    *output = [0; 16];
-                    decode_hp_block(
-                        &mut single,
-                        ComponentClass::Luma,
-                        &mut single_state,
-                        &mut single_scan,
-                        HpScanDirection::Vertical,
-                        output,
-                    )
-                    .map(|non_zero| count + i32::from(non_zero))
-                });
+            let one_by_one =
+                (0..16)
+                    .filter(|nth| coded & (1 << nth) != 0)
+                    .try_fold(0, |count, nth| {
+                        let output = &mut expected[order[nth]];
+                        *output = [0; 16];
+                        decode_hp_block(
+                            &mut single,
+                            ComponentClass::Luma,
+                            &mut single_state,
+                            &mut single_scan,
+                            HpScanDirection::Vertical,
+                            output,
+                        )
+                        .map(|non_zero| count + i32::from(non_zero))
+                    });
             assert_eq!(together, one_by_one);
             assert_eq!(reader.bit_position(), single.bit_position());
             assert_eq!(state, single_state);
