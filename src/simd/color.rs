@@ -43,7 +43,27 @@ pub(crate) fn yuv_rgb8(
     ) -> (usize, u32) {
         x86::avx2(planes, out, reverse, scale)
     }
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi")]
+    fn avx512(
+        _token: super::vector::Avx512,
+        planes: [&[i32]; 3],
+        out: &mut [u8],
+        reverse: bool,
+        scale: Scale8,
+    ) -> (usize, u32) {
+        x86::avx512(planes, out, reverse, scale)
+    }
     match Isa::current() {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Isa::Avx512 => {
+            let token = super::vector::Avx512::detect()?;
+            if !std::is_x86_feature_detected!("avx512vbmi") {
+                return None;
+            }
+            // SAFETY: the processor has AVX-512 F, BW, VL (`Avx512::detect`) and VBMI.
+            Some(unsafe { avx512(token, [y, u, v], out, reverse, scale) })
+        }
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Isa::Avx2 => {
             let token = super::vector::Avx2::detect()?;
@@ -65,6 +85,91 @@ mod x86 {
     use core::arch::x86_64::*;
 
     use super::Scale8;
+
+    /// AVX-512, 16 pixels a step, the last one masked: every pixel; called from a function
+    /// with AVX-512 F, BW, VL and VBMI enabled only.
+    #[inline(always)]
+    pub(super) fn avx512(
+        [y, u, v]: [&[i32]; 3],
+        out: &mut [u8],
+        reverse: bool,
+        scale: Scale8,
+    ) -> (usize, u32) {
+        let pixels = y.len().min(u.len()).min(v.len()).min(out.len() / 3);
+        // The three low bytes of each of 16 pixels held a dword a pixel.
+        const ORDER: [u8; 64] = {
+            let mut order = [0; 64];
+            let mut i = 0;
+            while i < 48 {
+                order[i] = (i / 3 * 4 + i % 3) as u8;
+                i += 1;
+            }
+            order
+        };
+        // SAFETY: AVX-512 (the caller's `target_feature`); `ORDER` has 64 bytes.
+        let (add, shift, post, maximum, zero, order) = unsafe {
+            (
+                _mm512_set1_epi32(scale.addition),
+                _mm_cvtsi32_si128(scale.shift.cast_signed()),
+                _mm_cvtsi32_si128(scale.post_shift.cast_signed()),
+                _mm512_set1_epi32(scale.maximum),
+                _mm512_setzero_si512(),
+                _mm512_loadu_si512(ORDER.as_ptr().cast()),
+            )
+        };
+        // SAFETY: as above.
+        let mut bits = unsafe { _mm512_setzero_si512() };
+        let (y, u, v) = (&y[..pixels], &u[..pixels], &v[..pixels]);
+        let out = &mut out[..pixels * 3];
+        for (((y, u), v), target) in y
+            .chunks(16)
+            .zip(u.chunks(16))
+            .zip(v.chunks(16))
+            .zip(out.chunks_mut(48))
+        {
+            // Every plane's chunk has `count` values and `target` three times as many bytes.
+            let count = y.len();
+            let lanes: __mmask16 = u16::MAX >> (16 - count);
+            let bytes: __mmask64 = u64::MAX >> (64 - 3 * count);
+            let load = |plane: &[i32]| {
+                // SAFETY: `plane` has `count` values, which the mask keeps the load to.
+                unsafe { _mm512_maskz_loadu_epi32(lanes, plane.as_ptr()) }
+            };
+            let (yy, uu, vv) = (load(y), load(u), load(v));
+            // SAFETY: AVX-512 (the caller's `target_feature`).
+            let pixels = unsafe {
+                bits = _mm512_or_si512(
+                    bits,
+                    _mm512_or_si512(
+                        _mm512_abs_epi32(yy),
+                        _mm512_or_si512(_mm512_abs_epi32(uu), _mm512_abs_epi32(vv)),
+                    ),
+                );
+                let t = _mm512_sub_epi32(zero, uu);
+                let green = _mm512_sub_epi32(yy, _mm512_srai_epi32::<1>(t));
+                let red = _mm512_sub_epi32(
+                    _mm512_add_epi32(t, green),
+                    _mm512_sub_epi32(vv, _mm512_srai_epi32::<1>(vv)),
+                );
+                let blue = _mm512_add_epi32(vv, red);
+                let (first, last) = if reverse { (blue, red) } else { (red, blue) };
+                let [first, green, last] = [first, green, last].map(|c| {
+                    let c =
+                        _mm512_sll_epi32(_mm512_sra_epi32(_mm512_add_epi32(c, add), shift), post);
+                    _mm512_min_epi32(_mm512_max_epi32(c, zero), maximum)
+                });
+                // Each is at most 255.
+                let both = _mm512_or_si512(first, _mm512_slli_epi32::<8>(green));
+                let all = _mm512_or_si512(both, _mm512_slli_epi32::<16>(last));
+                _mm512_permutexvar_epi8(order, all)
+            };
+            // SAFETY: `target` has `3 * count` bytes, which the mask keeps the store to.
+            unsafe { _mm512_mask_storeu_epi8(target.as_mut_ptr().cast(), bytes, pixels) };
+        }
+        // SAFETY: AVX-512 (the caller's `target_feature`).
+        let bits = unsafe { _mm512_reduce_or_epi32(bits) };
+        (pixels, bits.cast_unsigned())
+    }
 
     /// AVX2, 8 pixels a step; called from a function with AVX2 enabled only.
     #[inline(always)]
