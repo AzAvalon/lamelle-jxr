@@ -65,7 +65,7 @@ mod x86 {
     use crate::native::reconstruct::lanes::{Lane, inverse_core_transform_lanes};
     #[cfg(feature = "avx512")]
     use crate::simd::vector::{Avx512, V16, transpose_lanes, transpose_within};
-    use crate::simd::vector::{V8, transpose8_within};
+    use crate::simd::vector::{V8, align_frame, transpose8_within};
 
     #[cfg(feature = "avx512")]
     #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
@@ -76,6 +76,7 @@ mod x86 {
         limits: &[[u32; 16]; 2],
         double: bool,
     ) -> bool {
+        align_frame();
         // SAFETY: `values` has 16 values: one unaligned load.
         let load = |values: &[u32; 16]| unsafe { _mm512_loadu_si512(values.as_ptr().cast()) };
         // Its own inverse: macroblocks by element to elements by macroblock and back.
@@ -125,6 +126,7 @@ mod x86 {
         limits: &[[u32; 16]; 2],
         double: bool,
     ) -> bool {
+        align_frame();
         let load = |values: &[u32]| -> __m256i {
             let values = &values[..8];
             // SAFETY: `values` has 8 values: one unaligned load.

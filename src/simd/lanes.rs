@@ -13,6 +13,8 @@ use crate::native::reconstruct::lanes::{
 };
 
 use super::isa::Isa;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use super::vector::align_frame;
 
 /// A vector instruction set for the block operators.
 pub(super) trait Group: Copy {
@@ -54,6 +56,7 @@ pub(crate) fn filter_band<K: BlockKernel>(
         left: usize,
         right: usize,
     ) -> Result<(), ReconstructionError> {
+        align_frame();
         let mut rows = band_rows(band, stride);
         let x = run::<_, K>(token, &mut rows, left, right)?;
         // SSE2 is a type only where the target has it (not i586, nor i686 without it).
@@ -70,6 +73,7 @@ pub(crate) fn filter_band<K: BlockKernel>(
         left: usize,
         right: usize,
     ) -> Result<(), ReconstructionError> {
+        align_frame();
         let mut rows = band_rows(band, stride);
         let x = run::<_, K>(token, &mut rows, left, right)?;
         // The windows left, all at once under a mask.

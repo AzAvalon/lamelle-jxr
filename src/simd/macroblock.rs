@@ -74,7 +74,7 @@ mod x86 {
     use crate::native::reconstruct::lanes::inverse_core_transform_lanes;
     #[cfg(feature = "avx512")]
     use crate::simd::vector::{Avx512, V16, transpose_lanes, transpose_within};
-    use crate::simd::vector::{V8, transpose8_within};
+    use crate::simd::vector::{V8, align_frame, transpose8_within};
 
     /// Whether every magnitude whose OR (less one for a negative value) is `bits`
     /// is at most `limit`.
@@ -94,6 +94,7 @@ mod x86 {
         width: usize,
         column: usize,
     ) -> bool {
+        align_frame();
         let zero = _mm512_setzero_si512();
         // SAFETY: `dc` has 16 values: one unaligned load.
         let dc = unsafe { _mm512_loadu_si512(dc.as_ptr().cast()) };
@@ -162,6 +163,7 @@ mod x86 {
         width: usize,
         column: usize,
     ) -> bool {
+        align_frame();
         let zero = _mm256_setzero_si256();
         let magnitude = |v| _mm256_xor_si256(v, _mm256_srai_epi32::<31>(v));
         let reduce = |v: __m256i| {

@@ -2,6 +2,8 @@
 //! output scale `clamp(((s + addition) >> shift) << post_shift, 0, maximum)` of each channel.
 
 use super::isa::Isa;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use super::vector::align_frame;
 
 /// The output scale of a channel.
 #[cfg_attr(
@@ -41,6 +43,7 @@ pub(crate) fn yuv_rgb8(
         reverse: bool,
         scale: Scale8,
     ) -> (usize, u32) {
+        align_frame();
         x86::avx2(planes, out, reverse, scale)
     }
     #[cfg(all(feature = "avx512", any(target_arch = "x86", target_arch = "x86_64")))]
@@ -52,6 +55,7 @@ pub(crate) fn yuv_rgb8(
         reverse: bool,
         scale: Scale8,
     ) -> (usize, u32) {
+        align_frame();
         x86::avx512(planes, out, reverse, scale)
     }
     match Isa::current() {
