@@ -4,10 +4,10 @@
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use super::isa::Isa;
+use crate::native::reconstruct::lanes::{BlockKernel, InverseTransform};
 
-/// Exclusive magnitude bound of the transform's inputs, `BlockKernel::BOUND` of the inverse
-/// transform.
-const BOUND: u32 = 1 << 25;
+/// Exclusive magnitude bound of the transform's inputs.
+const BOUND: u32 = InverseTransform::BOUND;
 
 /// Whether there are vectors for [`inverse_macroblock`] and [`super::inverse_low`]: AVX2 or
 /// AVX-512. Elsewhere the callers keep to the passes over sample rows, which have their own.
