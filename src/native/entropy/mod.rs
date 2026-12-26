@@ -15,7 +15,7 @@ pub use bit_reader::PacketBitReader;
 pub use coefficients::{
     ComponentClass, DecodedBlock, FrequencyBand, decode_ac_block, decode_dc_coefficient,
 };
-pub(crate) use coefficients::{decode_hp_block, decode_lp_block};
+pub(crate) use coefficients::{decode_hp_block, decode_hp_blocks, decode_lp_block};
 pub use error::EntropyError;
 pub use model::{CoefficientModel, ColourModel};
 pub use refinement::{decode_lp_refinement, decode_lp_refinement_at};
