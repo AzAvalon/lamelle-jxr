@@ -60,7 +60,50 @@ pub(crate) fn filter_band<K: BlockKernel>(
         let x = run::<_, K>(super::vector::Sse2, &mut rows, x, right)?;
         rest::<K>(&mut rows, x, right)
     }
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
+    fn avx512<K: BlockKernel>(
+        token: super::vector::Avx512,
+        band: &mut [i32],
+        stride: usize,
+        left: usize,
+        right: usize,
+    ) -> Result<(), ReconstructionError> {
+        let mut rows = band_rows(band, stride);
+        let x = run::<_, K>(token, &mut rows, left, right)?;
+        // The windows left, all at once under a mask.
+        let count = right.saturating_sub(x) & !3;
+        if count > 0 {
+            let geometry = ReconstructionError::InvalidPlaneGeometry("block group outside its rows");
+            let (mut values, within) = token
+                .load_part(
+                    [&*rows[0], &*rows[1], &*rows[2], &*rows[3]],
+                    x,
+                    count,
+                    K::BOUND,
+                )
+                .ok_or(geometry.clone())?;
+            if within {
+                K::lanes(&mut values);
+                token
+                    .store_part(&mut rows, x, count, &values)
+                    .ok_or(geometry)?;
+            } else {
+                for window in (x..x + count).step_by(4) {
+                    checked_window(&mut rows, window, K::checked)?;
+                }
+            }
+        }
+        Ok(())
+    }
     match Isa::current() {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Isa::Avx512 => {
+            let token = super::vector::Avx512::detect()?;
+            // SAFETY: the processor has AVX-512 F, BW and VL (`Avx512::detect`).
+            Some(unsafe { avx512::<K>(token, band, stride, left, right) })
+        }
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Isa::Avx2 => {
             let token = super::vector::Avx2::detect()?;

@@ -26,7 +26,7 @@ pub(crate) fn pack_u8(
     }
     match Isa::current() {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        Isa::Avx2 => {
+        Isa::Avx2 | Isa::Avx512 => {
             let token = super::vector::Avx2::detect()?;
             // SAFETY: the processor has AVX2 (`Avx2::detect`).
             Some(unsafe { avx2(token, source, target, addition, shift) })
