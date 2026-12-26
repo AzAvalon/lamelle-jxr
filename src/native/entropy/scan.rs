@@ -11,7 +11,7 @@ const SCAN_TOTALS: [i32; 16] = [0, 32, 30, 28, 26, 24, 22, 20, 18, 16, 14, 12, 1
 /// One adaptive inverse scan: the raster position of each scan index, and
 /// how many coefficients each scan index has held.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Scan {
+pub(super) struct Scan {
     order: [u8; 16],
     totals: [i32; 16],
 }
@@ -38,6 +38,15 @@ impl Scan {
             self.totals.swap(index, index - 1);
             self.order.swap(index, index - 1);
         }
+    }
+
+    /// [`Self::place`] for a scan index the block syntax gives, one to
+    /// fifteen.
+    #[inline(always)]
+    pub(super) fn put(&mut self, output: &mut [i32; 16], scan_index: u8, value: i32) {
+        let index = usize::from(scan_index & 15);
+        output[usize::from(self.order[index] & 15)] = value;
+        self.adapt(index);
     }
 
     /// Places one parsed coefficient and adapts to it.
@@ -144,7 +153,7 @@ impl AdaptiveHpScan {
         self.vertical.totals = SCAN_TOTALS;
     }
 
-    const fn selected(&mut self, direction: HpScanDirection) -> &mut Scan {
+    pub(super) const fn selected(&mut self, direction: HpScanDirection) -> &mut Scan {
         match direction {
             HpScanDirection::Horizontal => &mut self.horizontal,
             HpScanDirection::Vertical => &mut self.vertical,
