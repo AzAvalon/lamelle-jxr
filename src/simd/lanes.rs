@@ -1,6 +1,7 @@
 //! The 4 × 4 block operators (core transform, overlap filter) on groups of horizontally adjacent
 //! blocks: vector `c` of a group holds column `c` of a row of every block, so one lifting step of
-//! the scalar kernel runs on four (SSE2, NEON, `simd128`), eight (AVX2) or sixteen (AVX-512) blocks at once.
+//! the scalar kernel runs on four (SSE2, NEON, `simd128`), eight (AVX2) or sixteen (AVX-512)
+//! blocks at once.
 //!
 //! A group runs on vectors only when every input magnitude is within the kernel's bound
 //! ([`BlockKernel::BOUND`]), where wrapping lane arithmetic gives the checked values; any other
