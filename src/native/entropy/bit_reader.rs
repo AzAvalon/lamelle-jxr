@@ -96,29 +96,6 @@ impl<'a> PacketBitReader<'a> {
         self.cache.to_be_bytes()[0]
     }
 
-    /// Caches at least `count` bits (at most 57) when that many remain, and
-    /// says whether it did: the `*_cached` reads below then take them without
-    /// a check.
-    #[inline(always)]
-    pub(crate) fn ensure(&mut self, count: u32) -> bool {
-        if self.cached < count {
-            self.refill();
-        }
-        self.cached >= count
-    }
-
-    /// The next eight cached bits, zero past what is cached.
-    #[inline(always)]
-    pub(crate) fn top_byte(&self) -> u8 {
-        self.cache.to_be_bytes()[0]
-    }
-
-    /// Takes `count` bits that [`Self::ensure`] cached.
-    #[inline(always)]
-    pub(crate) fn take_cached(&mut self, count: u8) -> u64 {
-        self.consume_cached(count.min(57).min(u8::try_from(self.cached).unwrap_or(57)))
-    }
-
     /// Advances past `count` cached bits when they are available.
     ///
     /// Returns `false` without consuming input when fewer bits are cached.
@@ -131,25 +108,34 @@ impl<'a> PacketBitReader<'a> {
         true
     }
 
-    /// The packet's bytes and the read position, where at least `bits` more
-    /// bits are left and the eight bytes from the byte of every one of them
-    /// are within the bytes: a caller then reads them itself, with one
-    /// 64-bit load each, and moves on with [`Self::advance_to`]. `None` near
+    /// A [`BitWindow`] on the unread bits, where at least `bits` more bits are
+    /// left and the eight bytes from the byte of every one of them are within
+    /// the bytes: a caller then reads up to `bits` bits with no check of the
+    /// packet end, and gives the window back to [`Self::resume`]. `None` near
     /// the end of the packet.
     #[inline]
-    pub(crate) fn unread_window(&self, bits: usize) -> Option<(&'a [u8], usize)> {
+    pub(crate) fn window_of(&self, bits: usize) -> Option<BitWindow<'a>> {
         let end = self.bit_position.checked_add(bits)?;
-        (end <= self.bit_length && end / 8 + 8 <= self.bytes.len())
-            .then_some((self.bytes, self.bit_position))
+        if end > self.bit_length || end / 8 + 8 > self.bytes.len() {
+            return None;
+        }
+        let mut window = BitWindow {
+            bytes: self.bytes,
+            position: self.bit_position,
+            word: 0,
+        };
+        window.refill();
+        Some(window)
     }
 
-    /// Moves the read position forward to `bit_position`, within the bits
-    /// [`Self::unread_window`] granted.
+    /// Moves the read position to that of `window`, a window of this reader.
     #[inline]
-    pub(crate) fn advance_to(&mut self, bit_position: usize) {
-        debug_assert!(self.bit_position <= bit_position && bit_position <= self.bit_length);
-        self.bit_position = bit_position;
-        self.refill();
+    pub(crate) fn resume(&mut self, window: &BitWindow<'_>) {
+        debug_assert!(self.bit_position <= window.position && window.position <= self.bit_length);
+        self.bit_position = window.position;
+        // Refilled by the next read that needs it.
+        self.cache = 0;
+        self.cached = 0;
     }
 
     /// Reads a `bits`-wide magnitude followed, when `signed` and non-zero, by its sign bit.
@@ -269,6 +255,56 @@ impl<'a> PacketBitReader<'a> {
         let tail = bytes.get(byte..).unwrap_or_default();
         padded[..tail.len()].copy_from_slice(tail);
         u64::from_be_bytes(padded)
+    }
+}
+
+/// The bits of a packet from a position on, for the loops that read many
+/// symbols of a stretch [`PacketBitReader::window_of`] has checked. Held by
+/// value, so that it stays in registers.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BitWindow<'a> {
+    bytes: &'a [u8],
+    position: usize,
+    /// The unread bits, most-significant first: at least 57 of them after
+    /// [`Self::refill`], less those skipped since.
+    word: u64,
+}
+
+impl BitWindow<'_> {
+    #[inline(always)]
+    pub(crate) fn refill(&mut self) {
+        let byte = self.position / 8;
+        // Within the bytes for every position the window was granted.
+        let word = match self.bytes.get(byte..byte + 8) {
+            Some(chunk) => chunk.try_into().map_or(0, u64::from_be_bytes),
+            None => 0,
+        };
+        self.word = word << (self.position % 8);
+    }
+
+    pub(crate) const fn position(&self) -> usize {
+        self.position
+    }
+
+    /// The unread bits, most-significant first.
+    #[inline(always)]
+    pub(crate) const fn word(&self) -> u64 {
+        self.word
+    }
+
+    #[inline(always)]
+    pub(crate) const fn skip(&mut self, count: u32) {
+        self.word <<= count;
+        self.position += count as usize;
+    }
+
+    /// Reads `count` bits, at most 57 and no more than the refill left.
+    #[inline(always)]
+    pub(crate) const fn take(&mut self, count: u32) -> u64 {
+        // Splitting the shift keeps a zero-width read defined.
+        let value = (self.word >> 1) >> (63 - count);
+        self.skip(count);
+        value
     }
 }
 
