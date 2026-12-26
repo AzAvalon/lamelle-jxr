@@ -118,7 +118,7 @@ pub(crate) fn refine_flex_blocks(
     }
     // At most `bits` and a sign bit per position.
     let most = order.len() * 15 * (usize::from(bits) + 1);
-    let (bytes, mut position) = reader.unread_window(most)?;
+    let mut window = reader.window_of(most)?;
     let (bits, trim, shift) = (
         u32::from(bits),
         u32::from(trim_flexbits),
@@ -131,15 +131,11 @@ pub(crate) fn refine_flex_blocks(
         // Three positions take at most 48 bits: one load serves them, and
         // the next load does not wait on each position's width.
         for positions in TRANSPOSE[1..].as_chunks::<3>().0 {
-            let byte = position / 8;
-            let mut window = bytes[byte..byte + 8]
-                .try_into()
-                .map_or(0, u64::from_be_bytes)
-                << (position % 8);
+            window.refill();
             for &index in positions {
                 // `bits` is 1 to 15: the magnitude, then the bit after it.
-                let magnitude = (window >> (64 - bits)) as i32;
-                let next_bit = ((window << bits) >> 63) as i32;
+                let magnitude = (window.word() >> (64 - bits)) as i32;
+                let next_bit = ((window.word() << bits) >> 63) as i32;
                 let part = block[index];
                 // A part of zero takes its sign from the bit after a non-zero
                 // magnitude; any other part gives its own. Masks, not
@@ -150,13 +146,11 @@ pub(crate) fn refine_flex_blocks(
                 let (value, overflow) = (part << shift).overflowing_add(refinement);
                 block[index] = value;
                 overflowed |= overflow;
-                let consumed = bits + u32::from(explicit);
-                window <<= consumed;
-                position += consumed as usize;
+                window.skip(bits + u32::from(explicit));
             }
         }
     }
-    reader.advance_to(position);
+    reader.resume(&window);
     Some(overflowed)
 }
 

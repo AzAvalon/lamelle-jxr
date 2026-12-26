@@ -3,6 +3,7 @@
 use super::adaptive::{
     AcVlcState, AdaptiveVlc, DcVlcState, observe_abs_level, observe_first_index, observe_index,
 };
+use super::bit_reader::BitWindow;
 use super::vlc::{self, PrefixTable};
 use super::{AdaptiveHpScan, AdaptiveLpScan, EntropyError, HpScanDirection, PacketBitReader};
 
@@ -237,6 +238,11 @@ pub(crate) fn decode_lp_block(
     )
 }
 
+/// Bits no block's syntax exceeds: fifteen coefficients of at most a
+/// seven-bit index, a sign, a six-bit level index, a 38-bit escaped level and
+/// a seven-bit run.
+const MAX_BLOCK_BITS: usize = 15 * 64;
+
 #[inline]
 fn decode_ac_coefficients(
     reader: &mut PacketBitReader<'_>,
@@ -244,7 +250,7 @@ fn decode_ac_coefficients(
     class: ComponentClass,
     start_location: u8,
     state: &mut AcVlcState,
-    mut emit: impl FnMut(u8, u8, i32) -> Result<(), EntropyError>,
+    emit: impl FnMut(u8, u8, i32) -> Result<(), EntropyError>,
 ) -> Result<u8, EntropyError> {
     if band == FrequencyBand::Dc {
         return Err(EntropyError::InvalidParameter {
@@ -258,76 +264,207 @@ fn decode_ac_coefficients(
             value: i64::from(start_location),
         });
     }
-
+    // A block that cannot reach the packet end is read without checking for
+    // it; near the end, each read checks, as the serial syntax does.
     let chroma = class.is_chroma();
-    // A coefficient takes at most 26 bits but for an escaped level, which is
-    // read with checks: with 32 cached, its symbols are read without a check
-    // of the packet end each (`fast`); near the end, each read checks, as the
-    // serial syntax does. A level is the last symbol of a coefficient but for
-    // the first, whose run follows it.
-    let fast = reader.ensure(32);
+    match reader.window_of(MAX_BLOCK_BITS) {
+        Some(mut window) => {
+            let result = ac_block(&mut window, chroma, start_location, state, emit);
+            reader.resume(&window);
+            result
+        }
+        None => checked_block(reader, chroma, start_location, state, emit),
+    }
+}
+
+/// [`ac_block`] for a block that may reach the packet end, out of the way of
+/// the loop that cannot.
+#[inline(never)]
+fn checked_block(
+    reader: &mut PacketBitReader<'_>,
+    chroma: bool,
+    start_location: u8,
+    state: &mut AcVlcState,
+    emit: impl FnMut(u8, u8, i32) -> Result<(), EntropyError>,
+) -> Result<u8, EntropyError> {
+    ac_block(reader, chroma, start_location, state, emit)
+}
+
+/// The syntax elements of an AC block, read with a check of the packet end
+/// each ([`PacketBitReader`]) or from a window that cannot reach it
+/// ([`BitWindow`]).
+trait BlockSource {
+    /// Called before each coefficient, which takes at most 57 bits but for an
+    /// escaped level.
+    fn refill(&mut self);
+    fn symbol(&mut self, syntax: &'static str, table: &PrefixTable) -> Result<u8, EntropyError>;
+    fn sign(&mut self) -> Result<bool, EntropyError>;
+    /// A run of at most `max_run` when one is coded, else zero.
+    fn run_if(&mut self, coded: bool, max_run: u8) -> Result<u8, EntropyError>;
+    fn level(&mut self, state: &mut AdaptiveVlc) -> Result<i32, EntropyError>;
+}
+
+impl BlockSource for PacketBitReader<'_> {
+    fn refill(&mut self) {}
+
+    fn symbol(&mut self, syntax: &'static str, table: &PrefixTable) -> Result<u8, EntropyError> {
+        vlc::decode(self, syntax, table)
+    }
+
+    fn sign(&mut self) -> Result<bool, EntropyError> {
+        self.read_bit()
+    }
+
+    fn run_if(&mut self, coded: bool, max_run: u8) -> Result<u8, EntropyError> {
+        if coded {
+            decode_run_cached(self, max_run)
+        } else {
+            Ok(0)
+        }
+    }
+
+    fn level(&mut self, state: &mut AdaptiveVlc) -> Result<i32, EntropyError> {
+        decode_abs_level(self, state)
+    }
+}
+
+impl BlockSource for BitWindow<'_> {
+    #[inline(always)]
+    fn refill(&mut self) {
+        Self::refill(self);
+    }
+
+    #[inline(always)]
+    fn symbol(&mut self, syntax: &'static str, table: &PrefixTable) -> Result<u8, EntropyError> {
+        let [length, symbol] = table.entry(self.word().to_be_bytes()[0]).to_be_bytes();
+        if length == 0 {
+            return Err(EntropyError::InvalidVlc {
+                syntax,
+                bit_position: self.position(),
+            });
+        }
+        self.skip(u32::from(length));
+        Ok(symbol)
+    }
+
+    #[inline(always)]
+    fn sign(&mut self) -> Result<bool, EntropyError> {
+        Ok(self.take(1) != 0)
+    }
+
+    #[inline(always)]
+    fn run_if(&mut self, coded: bool, max_run: u8) -> Result<u8, EntropyError> {
+        // Whether a run is coded is data: the entry is masked, not branched
+        // around.
+        let row = RUN_LOOKUP.get(usize::from(max_run));
+        match row {
+            Some(row) if max_run != 0 || !coded => {
+                let mask = u8::from(coded).wrapping_neg();
+                let entry = row[usize::from(self.word().to_be_bytes()[0])] & mask;
+                self.skip(u32::from(entry & 7));
+                Ok(entry >> 3)
+            }
+            _ => Err(invalid_max_run(max_run)),
+        }
+    }
+
+    #[inline(always)]
+    fn level(&mut self, state: &mut AdaptiveVlc) -> Result<i32, EntropyError> {
+        let index = self.symbol("ABS_LEVEL_INDEX", &vlc::ABS_LEVEL[state.table_index()])?;
+        observe_abs_level(state, index);
+        match (
+            ABS_FIXED_LENGTH.get(usize::from(index)),
+            ABS_REMAP.get(usize::from(index)),
+        ) {
+            // at most two bits
+            (Some(&fixed), Some(&base)) => {
+                Ok(base + (self.take(u32::from(fixed)) as u32).cast_signed())
+            }
+            _ => {
+                let (level, window) = escaped_level(*self);
+                *self = window;
+                Ok(level)
+            }
+        }
+    }
+}
+
+/// The level of an escaped `ABS_LEVEL_INDEX`: at most 38 bits and a level
+/// below 2^30. Takes the window by value, so that the caller's stays in
+/// registers.
+#[cold]
+#[inline(never)]
+fn escaped_level(mut window: BitWindow<'_>) -> (i32, BitWindow<'_>) {
+    window.refill();
+    let mut fixed = window.take(4) as u32 + 4;
+    if fixed == 19 {
+        fixed += window.take(2) as u32;
+        if fixed == 22 {
+            fixed += window.take(3) as u32;
+        }
+    }
+    // at most 29 bits, after at most 9
+    let level = (1 << fixed) + 2 + (window.take(fixed) as u32).cast_signed();
+    window.refill();
+    (level, window)
+}
+
+#[inline(always)]
+fn ac_block<S: BlockSource>(
+    source: &mut S,
+    chroma: bool,
+    start_location: u8,
+    state: &mut AcVlcState,
+    mut emit: impl FnMut(u8, u8, i32) -> Result<(), EntropyError>,
+) -> Result<u8, EntropyError> {
+    // A level is the last symbol of a coefficient but for the first, whose
+    // run follows it.
+    source.refill();
     let first = {
         let state = state.first_index(chroma);
-        let symbol = symbol(
-            reader,
-            fast,
-            "FIRST_INDEX",
-            &vlc::FIRST_INDEX[state.table_index()],
-        )?;
+        let symbol = source.symbol("FIRST_INDEX", &vlc::FIRST_INDEX[state.table_index()])?;
         observe_first_index(state, symbol);
         symbol
     };
-    let sign = bit(reader, fast)?;
-    let mut zero_run = (first & 1) == 0;
+    let sign = source.sign()?;
     let mut successors = first >> 2;
     let mut context = (first & 1 != 0) && (successors & 1 != 0);
     let mut location = start_location;
     let mut non_zero = 0;
 
     let magnitude = if first & 2 != 0 {
-        abs_level(reader, fast, state.abs_level(context))?
+        source.level(state.abs_level(context))?
     } else {
         1
     };
-    // An escaped level may have taken most of the cached bits: the run checks again.
-    let run = if zero_run {
-        let fast = reader.ensure(8);
-        run_of(reader, fast, 15 - location)?
-    } else {
-        0
-    };
+    let run = source.run_if(first & 1 == 0, 15 - location)?;
     location = advance_location(location, run)?;
-    emit(run, location - 1, signed(magnitude, sign)?)?;
+    emit(run, location - 1, with_sign(magnitude, sign))?;
     non_zero += 1;
 
     while successors != 0 {
-        let fast = reader.ensure(32);
-        zero_run = successors & 1 == 0;
-        let run = if zero_run {
-            run_of(reader, fast, 15_u8.saturating_sub(location))?
-        } else {
-            0
-        };
+        source.refill();
+        let run = source.run_if(successors & 1 == 0, 15_u8.saturating_sub(location))?;
         location = advance_location(location, run)?;
         let index = match location.cmp(&15) {
             core::cmp::Ordering::Less => {
                 let state = state.index(chroma, context);
-                let symbol = symbol(reader, fast, "INDEX_A", &vlc::INDEX_A[state.table_index()])?;
+                let symbol = source.symbol("INDEX_A", &vlc::INDEX_A[state.table_index()])?;
                 observe_index(state, symbol);
                 symbol
             }
-            core::cmp::Ordering::Equal => symbol(reader, fast, "INDEX_B", &vlc::INDEX_B)?,
-            core::cmp::Ordering::Greater => u8::from(bit(reader, fast)?),
+            core::cmp::Ordering::Equal => source.symbol("INDEX_B", &vlc::INDEX_B)?,
+            core::cmp::Ordering::Greater => u8::from(source.sign()?),
         };
         successors = index >> 1;
         context = context && (successors & 1 != 0);
-        let sign = bit(reader, fast)?;
+        let sign = source.sign()?;
         let magnitude = if index & 1 != 0 {
-            abs_level(reader, fast, state.abs_level(context))?
+            source.level(state.abs_level(context))?
         } else {
             1
         };
-        emit(run, location - 1, signed(magnitude, sign)?)?;
+        emit(run, location - 1, with_sign(magnitude, sign))?;
         non_zero += 1;
     }
     Ok(non_zero)
@@ -345,114 +482,6 @@ impl DecodedBlock {
         self.len += 1;
         Ok(())
     }
-}
-
-/// One prefix-coded symbol: through the cached bits without a check when
-/// `fast`, else through [`vlc::decode`]. Both give the same symbol and error.
-#[inline(always)]
-fn symbol(
-    reader: &mut PacketBitReader<'_>,
-    fast: bool,
-    syntax: &'static str,
-    table: &PrefixTable,
-) -> Result<u8, EntropyError> {
-    if fast {
-        let [length, symbol] = table.entry(reader.top_byte()).to_be_bytes();
-        if length != 0 {
-            reader.take_cached(length);
-            return Ok(symbol);
-        }
-    }
-    vlc::decode(reader, syntax, table)
-}
-
-/// One bit, unchecked when `fast`.
-#[inline(always)]
-fn bit(reader: &mut PacketBitReader<'_>, fast: bool) -> Result<bool, EntropyError> {
-    if fast {
-        Ok(reader.take_cached(1) != 0)
-    } else {
-        reader.read_bit()
-    }
-}
-
-/// [`decode_run_cached`], unchecked when `fast`.
-#[inline(always)]
-fn run_of(reader: &mut PacketBitReader<'_>, fast: bool, max_run: u8) -> Result<u8, EntropyError> {
-    if fast
-        && max_run != 0
-        && let Some(row) = RUN_LOOKUP.get(usize::from(max_run))
-    {
-        let entry = row[usize::from(reader.top_byte())];
-        reader.take_cached(entry & 7);
-        return Ok(entry >> 3);
-    }
-    decode_run_cached(reader, max_run)
-}
-
-/// [`decode_abs_level`], its symbol and refinement unchecked when `fast`,
-/// an escaped level always checked.
-#[inline(always)]
-fn abs_level(
-    reader: &mut PacketBitReader<'_>,
-    fast: bool,
-    state: &mut AdaptiveVlc,
-) -> Result<i32, EntropyError> {
-    if !fast {
-        return decode_abs_level(reader, state);
-    }
-    let index = symbol(
-        reader,
-        true,
-        "ABS_LEVEL_INDEX",
-        &vlc::ABS_LEVEL[state.table_index()],
-    )?;
-    observe_abs_level(state, index);
-    if let (Some(&fixed), Some(&base)) = (
-        ABS_FIXED_LENGTH.get(usize::from(index)),
-        ABS_REMAP.get(usize::from(index)),
-    ) {
-        let refinement = i32::try_from(reader.take_cached(fixed)).unwrap_or(0);
-        return Ok(base + refinement);
-    }
-    escaped_level(reader)
-}
-
-/// The level of an escaped `ABS_LEVEL_INDEX`: at most 38 bits, read without a check each when
-/// they are cached.
-#[inline(never)]
-fn escaped_level(reader: &mut PacketBitReader<'_>) -> Result<i32, EntropyError> {
-    if reader.ensure(38) {
-        let mut fixed = u8::try_from(reader.take_cached(4)).unwrap_or(0) + 4;
-        if fixed == 19 {
-            fixed += u8::try_from(reader.take_cached(2)).unwrap_or(0);
-            if fixed == 22 {
-                fixed += u8::try_from(reader.take_cached(3)).unwrap_or(0);
-            }
-        }
-        // at most 29 bits, after at most 9: within the 38 cached
-        let refinement = i32::try_from(reader.take_cached(fixed)).unwrap_or(i32::MAX);
-        return (1_i32.checked_shl(u32::from(fixed)))
-            .and_then(|base| base.checked_add(2))
-            .and_then(|base| base.checked_add(refinement))
-            .ok_or(EntropyError::CoefficientOverflow);
-    }
-    let mut fixed =
-        u8::try_from(reader.read_bits(4)?).map_err(|_| EntropyError::CoefficientOverflow)? + 4;
-    if fixed == 19 {
-        fixed +=
-            u8::try_from(reader.read_bits(2)?).map_err(|_| EntropyError::CoefficientOverflow)?;
-        if fixed == 22 {
-            fixed += u8::try_from(reader.read_bits(3)?)
-                .map_err(|_| EntropyError::CoefficientOverflow)?;
-        }
-    }
-    let refinement =
-        i32::try_from(reader.read_bits(fixed)?).map_err(|_| EntropyError::CoefficientOverflow)?;
-    (1_i32.checked_shl(u32::from(fixed)))
-        .and_then(|base| base.checked_add(2))
-        .and_then(|base| base.checked_add(refinement))
-        .ok_or(EntropyError::CoefficientOverflow)
 }
 
 #[inline]
@@ -535,13 +564,18 @@ fn decode_run_cached(reader: &mut PacketBitReader<'_>, max_run: u8) -> Result<u8
 }
 
 #[cold]
+fn invalid_max_run(max_run: u8) -> EntropyError {
+    EntropyError::InvalidParameter {
+        parameter: "maximum coefficient run",
+        value: i64::from(max_run),
+    }
+}
+
+#[cold]
 #[inline(never)]
 fn decode_run(reader: &mut PacketBitReader<'_>, max_run: u8) -> Result<u8, EntropyError> {
     if max_run == 0 || max_run > 14 {
-        return Err(EntropyError::InvalidParameter {
-            parameter: "maximum coefficient run",
-            value: i64::from(max_run),
-        });
+        return Err(invalid_max_run(max_run));
     }
     if max_run < 5 {
         return match max_run {
@@ -563,6 +597,13 @@ fn decode_run(reader: &mut PacketBitReader<'_>, max_run: u8) -> Result<u8, Entro
     let refinement =
         u8::try_from(reader.read_bits(fixed)?).map_err(|_| EntropyError::CoefficientOverflow)?;
     Ok(RUN_REMAP[table_index] + refinement)
+}
+
+/// [`signed`] for a level of a block, which is positive and below `i32::MAX`.
+#[inline(always)]
+const fn with_sign(level: i32, negative: bool) -> i32 {
+    let mask = -(negative as i32);
+    (level ^ mask).wrapping_sub(mask)
 }
 
 /// `magnitude` with the sign `negative` selects.
@@ -667,6 +708,73 @@ mod tests {
         }
         assert!(successes > 1000, "successful blocks: {successes}");
         assert!(failures > 100, "failed blocks: {failures}");
+    }
+
+    #[test]
+    fn windowed_blocks_match_checked_blocks() {
+        let mut random = 0x1f3a_58c4_77b2_9e05_u64;
+        let mut bytes = vec![0_u8; 4096];
+        for byte in &mut bytes {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            // Sparse ones make escaped levels and long codes common.
+            *byte = (random & (random >> 8) & (random >> 16)).to_le_bytes()[0];
+            if random >> 63 == 0 {
+                *byte = random.to_le_bytes()[3];
+            }
+        }
+        let mut reader = PacketBitReader::new(&bytes);
+        let mut checked = reader.clone();
+        let mut state = AcVlcState::new();
+        let mut checked_state = state.clone();
+        let mut blocks = 0;
+        while reader.window_of(MAX_BLOCK_BITS).is_some() {
+            let chroma = blocks % 3 != 0;
+            let start = if blocks % 5 == 0 { 10 } else { 1 };
+            let mut windowed_entries = Vec::new();
+            let windowed = decode_ac_coefficients(
+                &mut reader,
+                FrequencyBand::Highpass,
+                if chroma {
+                    ComponentClass::Chroma
+                } else {
+                    ComponentClass::Luma
+                },
+                start,
+                &mut state,
+                |run, index, level| {
+                    windowed_entries.push((run, index, level));
+                    Ok(())
+                },
+            );
+            let mut checked_entries = Vec::new();
+            let expected = checked_block(
+                &mut checked,
+                chroma,
+                start,
+                &mut checked_state,
+                |run, index, level| {
+                    checked_entries.push((run, index, level));
+                    Ok(())
+                },
+            );
+            assert_eq!(windowed, expected);
+            assert_eq!(windowed_entries, checked_entries);
+            assert_eq!(state, checked_state);
+            if expected.is_err() {
+                // A failed block leaves the readers where each stopped: go on
+                // from one of them.
+                checked = reader.clone();
+                checked.read_bits(11).unwrap();
+                reader.read_bits(11).unwrap();
+            }
+            assert_eq!(reader.bit_position(), checked.bit_position());
+            state.adapt();
+            checked_state.adapt();
+            blocks += 1;
+        }
+        assert!(blocks > 200, "blocks: {blocks}");
     }
 
     #[cfg_attr(miri, ignore = "exhaustive, scalar code only: too slow under Miri")]
