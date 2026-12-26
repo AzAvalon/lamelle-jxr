@@ -212,6 +212,7 @@ fn macroblock_matches_scalar() {
         }
         let plain = round % 16 != 15 && limit <= 4096 && multiplier <= 16;
         for name in vector_isas() {
+            let has_kernel = matches!(name, "avx2" | "avx512");
             let mut actual = vec![7; width * 16];
             let high = (!zeros).then_some(&high);
             let done = isa::with(name, || {
@@ -221,7 +222,7 @@ fn macroblock_matches_scalar() {
                 assert!(!overflow, "{name} round {round}");
                 assert_eq!(actual, expected, "{name} round {round}");
             } else {
-                assert!(!plain || name == "sse2", "{name} round {round} declined");
+                assert!(!plain || !has_kernel, "{name} round {round} declined");
             }
         }
     }
@@ -267,6 +268,7 @@ fn low_matches_scalar() {
             }
         }
         for name in vector_isas() {
+            let has_kernel = matches!(name, "avx2" | "avx512");
             let mut actual = low;
             let done = isa::with(name, || {
                 super::inverse_low(&mut actual, &dc, &low_pass, double)
@@ -275,7 +277,7 @@ fn low_matches_scalar() {
                 assert!(!failed, "{name} round {round}");
                 assert_eq!(actual, expected, "{name} round {round}");
             } else {
-                assert!(!plain || name == "sse2", "{name} round {round} declined");
+                assert!(!plain || !has_kernel, "{name} round {round} declined");
                 assert_eq!(actual, low, "{name} round {round}");
             }
         }
