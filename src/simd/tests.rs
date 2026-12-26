@@ -168,3 +168,57 @@ fn yuv_rgb_matches_scalar() {
         }
     }
 }
+
+#[test]
+fn macroblock_matches_scalar() {
+    let mut rng = Rng(5);
+    for round in 0..rounds() {
+        let multiplier = [1, 3, 16, 1 << 20, i32::MAX][round % 5];
+        let limit = match round % 3 {
+            0 => 4096,
+            1 => 1,
+            _ => InverseTransform::BOUND / multiplier.cast_unsigned() + 2,
+        };
+        let mut high = [0_i32; 256];
+        for value in &mut high {
+            // extremes in one round of sixteen only, so that most blocks take the vectors
+            let small = (rng.next() % (2 * u64::from(limit))) as i32 - limit.cast_signed();
+            *value = if round % 16 == 15 { rng.value(limit) } else { small };
+        }
+        let dc: [i32; 16] = core::array::from_fn(|_| (rng.next() % 8192) as i32 - 4096);
+        let zeros = round % 8 == 0;
+        let width = 16 + 4 * (round % 5);
+        let column = width - 16;
+        let mut expected = vec![7; width * 16];
+        let mut overflow = false;
+        for (k, &dc) in dc.iter().enumerate() {
+            let mut block: [i32; 16] =
+                core::array::from_fn(|i| if zeros { 0 } else { high[k * 16 + i] });
+            for value in &mut block {
+                let product = i64::from(*value) * i64::from(multiplier);
+                overflow |= i32::try_from(product).is_err();
+                *value = value.wrapping_mul(multiplier);
+            }
+            block[0] = dc;
+            overflow |= apply_block::<InverseTransform>(&mut block).is_err();
+            for (line, values) in block.chunks(4).enumerate() {
+                let start = (k / 4 * 4 + line) * width + column + k % 4 * 4;
+                expected[start..start + 4].copy_from_slice(values);
+            }
+        }
+        let plain = round % 16 != 15 && limit <= 4096 && multiplier <= 16;
+        for name in vector_isas() {
+            let mut actual = vec![7; width * 16];
+            let high = (!zeros).then_some(&high);
+            let done = isa::with(name, || {
+                super::inverse_macroblock(high, multiplier, &dc, &mut actual, width, column)
+            });
+            if done {
+                assert!(!overflow, "{name} round {round}");
+                assert_eq!(actual, expected, "{name} round {round}");
+            } else {
+                assert!(!plain || name == "sse2", "{name} round {round} declined");
+            }
+        }
+    }
+}

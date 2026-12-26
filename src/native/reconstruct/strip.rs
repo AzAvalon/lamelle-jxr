@@ -25,7 +25,7 @@ use crate::native::{CpuCapabilities, executor::Executor};
 
 use super::{
     ReconstructionConfig, ReconstructionError,
-    lanes::{InverseTransform, Postfilter, SimdReporter, simd_used, transform_rows},
+    lanes::{InverseTransform, Postfilter, SimdReporter, apply_block, simd_used, transform_rows},
     overlap::{OverlapKernel, OverlapPlane, apply_overlap_rows},
     pipeline::{
         dequantize_high_pass_into, dequantize_low, inverse_first_level, place_low,
@@ -33,6 +33,9 @@ use super::{
     },
     subsampled_overlap::{SubsampledOverlapKernel, apply_subsampled_first_overlap_rows},
 };
+
+#[cfg(feature = "simd")]
+use super::pipeline::high_pass_blocks;
 
 /// Quantized macroblocks of one component, read by position in its plane.
 ///
@@ -379,6 +382,12 @@ pub(crate) struct ComponentStrip {
     placed: usize,
     /// Macroblock rows whose blocks have been transformed.
     transformed: usize,
+    /// Whether the blocks are transformed as they are placed: no filter of the
+    /// block DC coefficients has to run first.
+    direct: bool,
+    /// Columns of the macroblock row being placed whose blocks wait for the
+    /// checked transform.
+    deferred: Vec<usize>,
     simd: ReconstructionSimd,
 }
 
@@ -409,6 +418,10 @@ impl ComponentStrip {
         self.finished = first_row * plan.macroblock_height();
         self.placed = first_row;
         self.transformed = first_row;
+        self.direct = cfg!(feature = "simd")
+            && plan.config.overlap != OverlapMode::Two
+            && plan.block_columns == 4
+            && block_rows == 4;
         self.simd = ReconstructionSimd::default();
         self.plan = Some(plan);
         Ok(())
@@ -490,19 +503,59 @@ impl ComponentStrip {
         let block_count = block_columns * block_rows;
         let low_width = plan.low_width();
         let width = low_width * 4;
-        let low_rows = self.low.append(block_rows);
+        let direct = self.direct;
+        let low_rows = self
+            .low
+            .append(if direct { 0 } else { block_rows });
+        self.deferred.clear();
         let rows = self.samples.append(plan.macroblock_height());
         for x in 0..plan.macroblocks_x {
             let macroblock = &source.macroblock(x, row)?;
             let mut low = dequantize_low(macroblock, block_count)?;
             inverse_first_level(&mut low, &plan.config)?;
             let column = x * block_columns;
+            #[cfg(feature = "simd")]
+            if direct {
+                let (multiplier, high) = high_pass_blocks(macroblock)?;
+                if crate::simd::inverse_macroblock(high, multiplier, &low, rows, width, column * 4) {
+                    self.simd.second_inverse = true;
+                } else {
+                    dequantize_high_pass_into(
+                        macroblock,
+                        block_columns,
+                        block_count,
+                        rows,
+                        width,
+                        column,
+                    )?;
+                    for (block, &value) in low.iter().enumerate() {
+                        rows[block / 4 * 4 * width + (column + block % 4) * 4] = value;
+                    }
+                    self.deferred.push(x);
+                }
+                continue;
+            }
             if block_columns == 4 {
                 place_low::<4>(&low[..block_count], low_rows, low_width, column);
             } else {
                 place_low::<2>(&low[..block_count], low_rows, low_width, column);
             }
             dequantize_high_pass_into(macroblock, block_columns, block_count, rows, width, column)?;
+        }
+        // After every macroblock of the row is dequantized, as `advance`
+        // transforms after `place_row`.
+        for &x in &self.deferred {
+            for block in 0..16 {
+                let origin = block / 4 * 4 * width + (x * 4 + block % 4) * 4;
+                let mut values = [0; 16];
+                for (line, values) in values.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    values.copy_from_slice(&rows[origin + line * width..][..4]);
+                }
+                apply_block::<InverseTransform>(&mut values)?;
+                for (line, values) in values.as_chunks::<4>().0.iter().enumerate() {
+                    rows[origin + line * width..][..4].copy_from_slice(values);
+                }
+            }
         }
         self.placed = row + 1;
         Ok(())
@@ -524,6 +577,9 @@ impl ComponentStrip {
             self.simd.first_overlap |= simd_used(&used_simd);
         }
         let height = plan.macroblock_height();
+        if self.direct {
+            self.transformed = self.placed;
+        }
         while self.transformed < self.placed
             && (to_end || (self.transformed + 1) * plan.block_rows <= self.low_finished)
         {

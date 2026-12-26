@@ -562,6 +562,26 @@ pub(super) fn dequantize_high_pass_into(
     Ok(())
 }
 
+/// The high-pass step of `macroblock`, as the multiplier
+/// [`dequantize_high_pass_into`] uses, and the coefficients of its 16 blocks,
+/// `None` where it codes no high-pass band.
+#[cfg(feature = "simd")]
+pub(super) fn high_pass_blocks<'a>(
+    macroblock: &super::strip::MacroblockView<'a>,
+) -> Result<(i32, Option<&'a [i32; 256]>), ReconstructionError> {
+    let quantizer = quantizer(macroblock.quantizers.high_pass, "high-pass")?;
+    let multiplier = i32::from_ne_bytes(quantizer.step().to_ne_bytes());
+    let blocks = if macroblock.bands.has_high_pass() {
+        let blocks = macroblock.high.first_chunk::<256>().ok_or(
+            ReconstructionError::InvalidPlaneGeometry("high-pass blocks"),
+        )?;
+        Some(blocks)
+    } else {
+        None
+    };
+    Ok((multiplier, blocks))
+}
+
 /// Places the block DC coefficients `low` of one macroblock, `COLUMNS`
 /// blocks across, in `low_rows`, `low_width` samples across, from column
 /// `column`. A copy of a fixed size is a few loads and stores where a copy
