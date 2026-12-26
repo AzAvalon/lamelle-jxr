@@ -503,44 +503,76 @@ impl ComponentStrip {
         let block_count = block_columns * block_rows;
         let low_width = plan.low_width();
         let width = low_width * 4;
-        let direct = self.direct;
-        let low_rows = self
-            .low
-            .append(if direct { 0 } else { block_rows });
-        self.deferred.clear();
+        #[cfg(feature = "simd")]
+        if self.direct {
+            return self.transform_row(source, row);
+        }
+        let low_rows = self.low.append(block_rows);
         let rows = self.samples.append(plan.macroblock_height());
         for x in 0..plan.macroblocks_x {
             let macroblock = &source.macroblock(x, row)?;
             let mut low = dequantize_low(macroblock, block_count)?;
             inverse_first_level(&mut low, &plan.config)?;
             let column = x * block_columns;
-            #[cfg(feature = "simd")]
-            if direct {
-                let (multiplier, high) = high_pass_blocks(macroblock)?;
-                if crate::simd::inverse_macroblock(high, multiplier, &low, rows, width, column * 4) {
-                    self.simd.second_inverse = true;
-                } else {
-                    dequantize_high_pass_into(
-                        macroblock,
-                        block_columns,
-                        block_count,
-                        rows,
-                        width,
-                        column,
-                    )?;
-                    for (block, &value) in low.iter().enumerate() {
-                        rows[block / 4 * 4 * width + (column + block % 4) * 4] = value;
-                    }
-                    self.deferred.push(x);
-                }
-                continue;
-            }
             if block_columns == 4 {
                 place_low::<4>(&low[..block_count], low_rows, low_width, column);
             } else {
                 place_low::<2>(&low[..block_count], low_rows, low_width, column);
             }
             dequantize_high_pass_into(macroblock, block_columns, block_count, rows, width, column)?;
+        }
+        self.placed = row + 1;
+        Ok(())
+    }
+
+    /// [`Self::place_row`] and the second transform in one, for the macroblocks
+    /// of 16 blocks whose block DC coefficients no filter touches: both levels
+    /// run on vectors, 16 macroblocks at a time, and `low` is not used.
+    #[cfg(feature = "simd")]
+    fn transform_row(
+        &mut self,
+        source: &impl MacroblockSource,
+        row: usize,
+    ) -> Result<(), ReconstructionError> {
+        let plan = self.plan.as_ref().ok_or(NOT_BEGUN)?;
+        let width = plan.width();
+        let rows = self.samples.append(plan.macroblock_height());
+        self.deferred.clear();
+        for first in (0..plan.macroblocks_x).step_by(16) {
+            let count = (plan.macroblocks_x - first).min(16);
+            let mut macroblocks = [None; 16];
+            let mut low = [[0; 16]; 16];
+            let (mut dc, mut low_pass) = ([1; 16], [1; 16]);
+            for (slot, x) in (first..first + count).enumerate() {
+                let macroblock = source.macroblock(x, row)?;
+                low[slot] = macroblock.low;
+                if !macroblock.bands.has_low_pass() {
+                    low[slot][1..].fill(0);
+                }
+                dc[slot] = macroblock.quantizers.dc;
+                low_pass[slot] = macroblock.quantizers.low_pass;
+                macroblocks[slot] = Some(macroblock);
+            }
+            let double = plan.config.scale_after_first_transform;
+            let batched = crate::simd::inverse_low(&mut low, &dc, &low_pass, double);
+            for (slot, macroblock) in macroblocks.iter().flatten().enumerate() {
+                let x = first + slot;
+                let mut low = low[slot];
+                if !batched {
+                    low = dequantize_low(macroblock, 16)?;
+                    inverse_first_level(&mut low, &plan.config)?;
+                }
+                let (multiplier, high) = high_pass_blocks(macroblock)?;
+                if crate::simd::inverse_macroblock(high, multiplier, &low, rows, width, x * 16) {
+                    self.simd.second_inverse = true;
+                } else {
+                    dequantize_high_pass_into(macroblock, 4, 16, rows, width, x * 4)?;
+                    for (block, &value) in low.iter().enumerate() {
+                        rows[block / 4 * 4 * width + (x * 4 + block % 4) * 4] = value;
+                    }
+                    self.deferred.push(x);
+                }
+            }
         }
         // After every macroblock of the row is dequantized, as `advance`
         // transforms after `place_row`.

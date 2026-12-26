@@ -222,3 +222,58 @@ fn macroblock_matches_scalar() {
         }
     }
 }
+
+#[test]
+fn low_matches_scalar() {
+    let mut rng = Rng(13);
+    for round in 0..rounds() {
+        let double = round % 2 == 0;
+        let plain = round % 8 != 7;
+        let mut steps = || -> [u32; 16] {
+            core::array::from_fn(|_| {
+                if !plain && rng.next() % 64 == 0 {
+                    u32::MAX
+                } else {
+                    1 + (rng.next() % 512) as u32
+                }
+            })
+        };
+        let (dc, low_pass) = (steps(), steps());
+        let low: [[i32; 16]; 16] = core::array::from_fn(|_| {
+            core::array::from_fn(|_| {
+                let small = (rng.next() % 512) as i32 - 256;
+                if plain { small } else { rng.value(1 << 16) }
+            })
+        });
+        let mut expected = low;
+        let mut failed = false;
+        for (m, block) in expected.iter_mut().enumerate() {
+            for (k, value) in block.iter_mut().enumerate() {
+                let step = if k == 0 { dc[m] } else { low_pass[m] };
+                let product = i64::from(*value) * i64::from(step);
+                failed |= i32::try_from(product).is_err();
+                *value = value.wrapping_mul(step.cast_signed());
+            }
+            failed |= apply_block::<InverseTransform>(block).is_err();
+            if double {
+                for value in block {
+                    failed |= value.checked_mul(2).is_none();
+                    *value = value.wrapping_mul(2);
+                }
+            }
+        }
+        for name in vector_isas() {
+            let mut actual = low;
+            let done = isa::with(name, || {
+                super::inverse_low(&mut actual, &dc, &low_pass, double)
+            });
+            if done {
+                assert!(!failed, "{name} round {round}");
+                assert_eq!(actual, expected, "{name} round {round}");
+            } else {
+                assert!(!plain || name == "sse2", "{name} round {round} declined");
+                assert_eq!(actual, low, "{name} round {round}");
+            }
+        }
+    }
+}
