@@ -30,7 +30,7 @@ include = ["/src/**/*.rs", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/NO
 workspace = true
 
 [features]
-# Vector kernels (SSE2, AVX2, NEON, WebAssembly SIMD), the only code with `unsafe`. On by default:
+# Vector kernels (SSE2, AVX2, AVX-512, NEON, WebAssembly SIMD), the only code with `unsafe`. On by default:
 # it changes no output, only the speed. Without it, the crate has no unsafe code at all.
 simd = []
 # `lamelle_jxr::fuzzing`: entry points of the fuzz targets, not part of the API.

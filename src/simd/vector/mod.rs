@@ -3,7 +3,7 @@
 
 // In the backends, one `unsafe` block is one vector operation: the precondition of every call in
 // it is the same, that the processor has the instruction set, which the module's `cfg` (or the
-// `Avx2` value) guarantees. Loads and stores, which also need their bounds, are blocks of their own.
+// `Avx2` or `Avx512` value) guarantees. Loads and stores, which also need their bounds, are blocks of their own.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[allow(clippy::multiple_unsafe_ops_per_block)]
 mod avx2;
