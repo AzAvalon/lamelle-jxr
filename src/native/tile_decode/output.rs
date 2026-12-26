@@ -8,6 +8,11 @@ use super::{
     ComponentGeometry, TileDecodeError, coefficients_per_macroblock, dispatch::DecodedRows,
 };
 
+/// What tests and fuzzing find in place of a high-pass value that was not stored: a reader of one
+/// gives wrong samples. Small, because a transform that overflows ends in an error, which the
+/// tests of damaged files accept.
+const UNWRITTEN: i32 = 1001;
+
 /// Metadata retained for one decoded macroblock after its coefficients are stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::native::tile_decode) struct MacroblockRecord {
@@ -101,6 +106,9 @@ impl<'a> PlaneWriter<'a> {
                     // Zeros predict zeros, and are not stored: the record
                     // says so.
                     for (block, &value) in blocks.iter_mut().zip(low) {
+                        if cfg!(any(test, feature = "fuzzing")) {
+                            *block = [UNWRITTEN; 16];
+                        }
                         block[0] = value;
                     }
                     record.high_pass_zero = true;
