@@ -169,6 +169,33 @@ fn yuv_rgb_matches_scalar() {
     }
 }
 
+/// What [`super::inverse_macroblock`] stores in `rows`, by the checked scalar code. Returns
+/// whether every value is within `i32`.
+fn scalar_macroblock(
+    high: Option<&[i32; 256]>,
+    multiplier: i32,
+    dc: &[i32; 16],
+    rows: &mut [i32],
+    width: usize,
+    column: usize,
+) -> bool {
+    let mut exact = true;
+    for (k, &dc) in dc.iter().enumerate() {
+        let mut block: [i32; 16] = core::array::from_fn(|i| high.map_or(0, |it| it[k * 16 + i]));
+        for value in block.iter_mut().skip(1) {
+            exact &= value.checked_mul(multiplier).is_some();
+            *value = value.wrapping_mul(multiplier);
+        }
+        block[0] = dc;
+        exact &= apply_block::<InverseTransform>(&mut block).is_ok();
+        for (line, values) in block.chunks(4).enumerate() {
+            let start = (k / 4 * 4 + line) * width + column + k % 4 * 4;
+            rows[start..start + 4].copy_from_slice(values);
+        }
+    }
+    exact
+}
+
 #[test]
 fn macroblock_matches_scalar() {
     let mut rng = Rng(5);
@@ -193,39 +220,82 @@ fn macroblock_matches_scalar() {
         let zeros = round % 8 == 0;
         let width = 16 + 4 * (round % 5);
         let column = width - 16;
+        let high = (!zeros).then_some(&high);
         let mut expected = vec![7; width * 16];
-        let mut overflow = false;
-        for (k, &dc) in dc.iter().enumerate() {
-            let mut block: [i32; 16] =
-                core::array::from_fn(|i| if zeros { 0 } else { high[k * 16 + i] });
-            for value in &mut block {
-                let product = i64::from(*value) * i64::from(multiplier);
-                overflow |= i32::try_from(product).is_err();
-                *value = value.wrapping_mul(multiplier);
-            }
-            block[0] = dc;
-            overflow |= apply_block::<InverseTransform>(&mut block).is_err();
-            for (line, values) in block.chunks(4).enumerate() {
-                let start = (k / 4 * 4 + line) * width + column + k % 4 * 4;
-                expected[start..start + 4].copy_from_slice(values);
-            }
-        }
+        let exact = scalar_macroblock(high, multiplier, &dc, &mut expected, width, column);
         let plain = round % 16 != 15 && limit <= 4096 && multiplier <= 16;
         for name in vector_isas() {
             let has_kernel = matches!(name, "avx2" | "avx512");
             let mut actual = vec![7; width * 16];
-            let high = (!zeros).then_some(&high);
             let done = isa::with(name, || {
                 super::inverse_macroblock(high, multiplier, &dc, &mut actual, width, column)
             });
             if done {
-                assert!(!overflow, "{name} round {round}");
+                assert!(exact, "{name} round {round}");
                 assert_eq!(actual, expected, "{name} round {round}");
             } else {
                 assert!(!plain || !has_kernel, "{name} round {round} declined");
             }
         }
     }
+}
+
+/// The DC coefficients of the blocks on both sides of the bound: their magnitudes, less one for
+/// a negative value, are below it.
+#[test]
+fn macroblock_dc_bound() {
+    const BOUND: i32 = 1 << 25;
+    let coefficients: [i32; 256] = core::array::from_fn(|i| i as i32 % 7 - 3);
+    for high in [None, Some(&coefficients)] {
+        for block in [0, 7, 8, 15] {
+            for (value, taken) in [
+                (BOUND - 1, true),
+                (-BOUND, true),
+                (BOUND, false),
+                (-BOUND - 1, false),
+            ] {
+                let mut dc: [i32; 16] = core::array::from_fn(|i| i as i32 - 8);
+                dc[block] = value;
+                let mut expected = [7; 256];
+                assert!(scalar_macroblock(high, 3, &dc, &mut expected, 16, 0));
+                for name in vector_isas() {
+                    let has_kernel = matches!(name, "avx2" | "avx512");
+                    let mut actual = [7; 256];
+                    let done = isa::with(name, || {
+                        super::inverse_macroblock(high, 3, &dc, &mut actual, 16, 0)
+                    });
+                    assert_eq!(done, taken && has_kernel, "{name} block {block} dc {value}");
+                    if done {
+                        assert_eq!(actual, expected, "{name} block {block} dc {value}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `low` as [`super::inverse_low`] leaves it, by the checked scalar code: `None` where a value is
+/// beyond `i32`.
+fn scalar_low(
+    low: &[[i32; 16]; 16],
+    dc: &[u32; 16],
+    low_pass: &[u32; 16],
+    double: bool,
+) -> Option<[[i32; 16]; 16]> {
+    let mut out = *low;
+    for (m, block) in out.iter_mut().enumerate() {
+        for (k, value) in block.iter_mut().enumerate() {
+            let step = if k == 0 { dc[m] } else { low_pass[m] };
+            *value = i32::try_from(i64::from(*value) * i64::from(step)).ok()?;
+        }
+        apply_block::<InverseTransform>(block).ok()?;
+        if double {
+            for value in block {
+                *value = value.checked_mul(2)?;
+            }
+        }
+    }
+    Some(out)
 }
 
 #[test]
@@ -250,23 +320,7 @@ fn low_matches_scalar() {
                 if plain { small } else { rng.value(1 << 16) }
             })
         });
-        let mut expected = low;
-        let mut failed = false;
-        for (m, block) in expected.iter_mut().enumerate() {
-            for (k, value) in block.iter_mut().enumerate() {
-                let step = if k == 0 { dc[m] } else { low_pass[m] };
-                let product = i64::from(*value) * i64::from(step);
-                failed |= i32::try_from(product).is_err();
-                *value = value.wrapping_mul(step.cast_signed());
-            }
-            failed |= apply_block::<InverseTransform>(block).is_err();
-            if double {
-                for value in block {
-                    failed |= value.checked_mul(2).is_none();
-                    *value = value.wrapping_mul(2);
-                }
-            }
-        }
+        let expected = scalar_low(&low, &dc, &low_pass, double);
         for name in vector_isas() {
             let has_kernel = matches!(name, "avx2" | "avx512");
             let mut actual = low;
@@ -274,11 +328,45 @@ fn low_matches_scalar() {
                 super::inverse_low(&mut actual, &dc, &low_pass, double)
             });
             if done {
-                assert!(!failed, "{name} round {round}");
-                assert_eq!(actual, expected, "{name} round {round}");
+                assert_eq!(Some(actual), expected, "{name} round {round}");
             } else {
                 assert!(!plain || !has_kernel, "{name} round {round} declined");
                 assert_eq!(actual, low, "{name} round {round}");
+            }
+        }
+    }
+}
+
+/// One coefficient at the largest magnitude its step allows, then one beyond it.
+#[test]
+fn low_limits() {
+    for (double, bound) in [(false, 1_u32 << 25), (true, 1 << 21)] {
+        for step in [1, 3, 16, 1000, bound] {
+            let limit = (bound / step).cast_signed();
+            for (macroblock, element) in [(0, 0), (7, 1), (8, 0), (15, 15)] {
+                let mut steps = [[5; 16]; 2];
+                steps[usize::from(element != 0)][macroblock] = step;
+                let [dc, low_pass] = steps;
+                for value in [limit, -limit, limit + 1, -limit - 1] {
+                    let mut low: [[i32; 16]; 16] = core::array::from_fn(|m| {
+                        core::array::from_fn(|k| (m * 5 + k) as i32 % 3 - 1)
+                    });
+                    low[macroblock][element] = value;
+                    let expected = scalar_low(&low, &dc, &low_pass, double).unwrap();
+                    let taken = value.abs() <= limit;
+                    for name in vector_isas() {
+                        let has_kernel = matches!(name, "avx2" | "avx512");
+                        let case = format!(
+                            "{name} double {double} step {step} at {macroblock},{element}: {value}"
+                        );
+                        let mut actual = low;
+                        let done = isa::with(name, || {
+                            super::inverse_low(&mut actual, &dc, &low_pass, double)
+                        });
+                        assert_eq!(done, taken && has_kernel, "{case}");
+                        assert_eq!(actual, if done { expected } else { low }, "{case}");
+                    }
+                }
             }
         }
     }
