@@ -209,7 +209,7 @@ macro_rules! group {
 
 /// Mirrors `crate::math::transform::inverse_core_transform`.
 #[inline(always)]
-pub(super) fn inverse_core_transform_lanes<L: Lane>(values: &mut [L; 16]) {
+pub(crate) fn inverse_core_transform_lanes<L: Lane>(values: &mut [L; 16]) {
     let input = *values;
     for (source, destination) in INVERSE_PERMUTATION.into_iter().enumerate() {
         values[destination] = input[source];
