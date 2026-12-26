@@ -63,6 +63,11 @@ impl MacroblockSlot {
     };
 }
 
+/// The high-pass coefficients of a component macroblock, which of its blocks
+/// may be non-zero, the raster index of each block in coded order and the model
+/// bits its high-pass band was read with.
+type SlotComponent<'a> = (&'a mut [i32; 256], &'a mut u16, &'static [usize], u8);
+
 /// The reader of one image plane of a tile: the primary plane, or an
 /// integrated alpha plane, with its own adaptive state.
 pub(super) struct PlaneReader<'a> {
@@ -626,16 +631,11 @@ impl<'a> PlaneReader<'a> {
         Ok(())
     }
 
-    /// The high-pass coefficients of each component of the macroblock in
-    /// `slot`, with the raster index of each of the component's blocks in
-    /// coded order and the model bits its high-pass band was read with.
+    /// The high-pass blocks of each component of the macroblock in `slot`.
     fn slot_high_pass(
         &mut self,
         slot: usize,
-    ) -> Result<
-        impl Iterator<Item = (&mut [i32; 256], &mut u16, &'static [usize], u8)>,
-        TileDecodeError,
-    > {
+    ) -> Result<impl Iterator<Item = SlotComponent<'_>>, TileDecodeError> {
         let syntax = self.syntax;
         let components = syntax.components();
         let model_bits = self.slots[slot].hp_model_bits;
@@ -648,16 +648,18 @@ impl<'a> PlaneReader<'a> {
             .dirty
             .get_mut(start..start + components)
             .ok_or(TileDecodeError::InvalidPlan("high-pass slot"))?;
-        Ok(high.iter_mut().zip(dirty).enumerate().map(
-            move |(component, (coefficients, dirty))| {
+        Ok(high
+            .iter_mut()
+            .zip(dirty)
+            .enumerate()
+            .map(move |(component, (coefficients, dirty))| {
                 (
                     coefficients,
                     dirty,
                     coded_block_order(syntax.geometry(component)),
                     model_bits[usize::from(component != 0)],
                 )
-            },
-        ))
+            }))
     }
 
     /// Stores the macroblock at `position` of a two-row history, whose

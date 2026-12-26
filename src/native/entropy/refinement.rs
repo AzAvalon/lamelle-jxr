@@ -281,7 +281,10 @@ pub fn decode_lp_refinement_at(
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_flex, decode_lp_refinement, decode_lp_refinement_at, TRANSPOSE, refine_flex_block, refine_flex_blocks};
+    use super::{
+        TRANSPOSE, decode_flex, decode_lp_refinement, decode_lp_refinement_at, refine_flex_block,
+        refine_flex_blocks,
+    };
     use crate::native::entropy::PacketBitReader;
 
     #[test]
