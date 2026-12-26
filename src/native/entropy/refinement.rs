@@ -2,6 +2,7 @@
 
 use super::{
     EntropyError, PacketBitReader,
+    bit_reader::BitWindow,
     coefficients::{apply_sign, signed},
 };
 
@@ -90,6 +91,52 @@ pub(crate) fn refine_flex_block(
     Ok(())
 }
 
+/// The refinement of a position whose VLC-coded part is `part`, of `bits`
+/// bits (1 to 15) read from `window`: the magnitude, and, for a zero part and
+/// a non-zero magnitude, the sign after it. Any other part gives its own sign.
+/// Masks, not branches: the parts and the bits are data.
+#[inline(always)]
+fn windowed_refinement(window: &mut BitWindow<'_>, part: i32, bits: u32) -> i32 {
+    let magnitude = (window.word() >> (64 - bits)) as i32;
+    let next_bit = ((window.word() << bits) >> 63) as i32;
+    let explicit = part == 0 && magnitude != 0;
+    let negative = (part >> 31) | -(i32::from(explicit) & next_bit);
+    window.skip(bits + u32::from(explicit));
+    (magnitude ^ negative) - negative
+}
+
+/// Refines the fifteen LP positions of `coefficients` in transpose order with
+/// `bits` bits each (1 to 15), where the packet holds the most they can take.
+/// `None`, having read and changed nothing, where it may end first.
+///
+/// On overflow the block and the reader are left where the tile is discarded.
+#[inline]
+fn refine_lp_windowed(
+    reader: &mut PacketBitReader<'_>,
+    coefficients: &mut [i32; 16],
+    bits: u32,
+) -> Option<Result<(), EntropyError>> {
+    let mut window = reader.window_of(15 * (bits as usize + 1))?;
+    let mut overflowed = false;
+    // Three positions take at most 48 bits: one load serves them.
+    for positions in TRANSPOSE[1..].as_chunks::<3>().0 {
+        window.refill();
+        for &position in positions {
+            let part = coefficients[position];
+            let refinement = windowed_refinement(&mut window, part, bits);
+            let (value, overflow) = (part << bits).overflowing_add(refinement);
+            coefficients[position] = value;
+            overflowed |= overflow;
+        }
+    }
+    reader.resume(&window);
+    Some(if overflowed {
+        Err(EntropyError::CoefficientOverflow)
+    } else {
+        Ok(())
+    })
+}
+
 /// The flexbits of the fifteen HP positions of each block of `coefficients`
 /// whose index `order` lists, in that order, where the packet holds the most
 /// bits they can take: each position becomes its VLC-coded part shifted past
@@ -133,20 +180,11 @@ pub(crate) fn refine_flex_blocks(
         for positions in TRANSPOSE[1..].as_chunks::<3>().0 {
             window.refill();
             for &index in positions {
-                // `bits` is 1 to 15: the magnitude, then the bit after it.
-                let magnitude = (window.word() >> (64 - bits)) as i32;
-                let next_bit = ((window.word() << bits) >> 63) as i32;
                 let part = block[index];
-                // A part of zero takes its sign from the bit after a non-zero
-                // magnitude; any other part gives its own. Masks, not
-                // branches: the parts and the bits are data.
-                let explicit = part == 0 && magnitude != 0;
-                let negative = (part >> 31) | -(i32::from(explicit) & next_bit);
-                let refinement = ((magnitude ^ negative) - negative) << trim;
+                let refinement = windowed_refinement(&mut window, part, bits) << trim;
                 let (value, overflow) = (part << shift).overflowing_add(refinement);
                 block[index] = value;
                 overflowed |= overflow;
-                window.skip(bits + u32::from(explicit));
             }
         }
     }
@@ -193,6 +231,15 @@ pub fn decode_lp_refinement(
     coefficients: &mut [i32; 16],
     model_bits: u8,
 ) -> Result<(), EntropyError> {
+    // Zero bits refine nothing and read nothing: a zero takes no sign.
+    if model_bits == 0 {
+        return Ok(());
+    }
+    if model_bits <= 15
+        && let Some(result) = refine_lp_windowed(reader, coefficients, u32::from(model_bits))
+    {
+        return result;
+    }
     decode_lp_refinement_at(reader, coefficients, &TRANSPOSE[1..], model_bits)
 }
 
@@ -234,7 +281,7 @@ pub fn decode_lp_refinement_at(
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_flex, refine_flex_block, refine_flex_blocks};
+    use super::{decode_flex, decode_lp_refinement, decode_lp_refinement_at, TRANSPOSE, refine_flex_block, refine_flex_blocks};
     use crate::native::entropy::PacketBitReader;
 
     #[test]
@@ -283,6 +330,34 @@ mod tests {
                 }
                 assert_eq!(fast, slow, "model bits {model_bits}, trim {trim_flexbits}");
                 assert_eq!(reader.bit_position(), expected.bit_position());
+            }
+        }
+    }
+
+    #[test]
+    fn windowed_low_pass_refinement_matches_position_by_position() {
+        let bytes: Vec<u8> = (0..2048_u32)
+            .map(|index| (index.wrapping_mul(2_654_435_761) >> 13).to_le_bytes()[0])
+            .collect();
+        for model_bits in 0..=15_u8 {
+            let mut fast = PacketBitReader::new(&bytes);
+            let mut slow = fast.clone();
+            // past the last window, to the packet end
+            for block in 0..80_i32 {
+                let parts: [i32; 16] = core::array::from_fn(|at| {
+                    let at = i32::try_from(at).unwrap();
+                    if (at + block) % 3 == 0 { at - 7 } else { 0 }
+                });
+                let (mut windowed, mut checked) = (parts, parts);
+                let result = decode_lp_refinement(&mut fast, &mut windowed, model_bits);
+                let expected =
+                    decode_lp_refinement_at(&mut slow, &mut checked, &TRANSPOSE[1..], model_bits);
+                assert_eq!(result, expected);
+                if expected.is_err() {
+                    break;
+                }
+                assert_eq!(windowed, checked, "model bits {model_bits}, block {block}");
+                assert_eq!(fast.bit_position(), slow.bit_position());
             }
         }
     }
