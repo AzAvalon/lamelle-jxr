@@ -3,9 +3,13 @@
 
 use crate::Error;
 
-/// The decoders of a run: id, the `LAMELLE_JXR_SIMD` cap of the child.
-pub const DECODERS: [(&str, Option<&str>); 5] = [
-    ("lamelle-jxr", None),
+/// Runs only where `--decoders` names it: AVX-512, on a processor that has it.
+pub const AVX512: &str = "lamelle-jxr@avx512";
+
+/// The decoders of a run: id, the `LAMELLE_JXR_SIMD` cap of the child (`avx2`: none but on x86).
+pub const DECODERS: [(&str, Option<&str>); 6] = [
+    ("lamelle-jxr", Some("avx2")),
+    (AVX512, None),
     ("lamelle-jxr@scalar", Some("scalar")),
     ("jxr", None),
     ("petunia-jpeg-xr", None),

@@ -179,7 +179,7 @@ fn main() -> ExitCode {
 mod native {
     use super::{arg, files, fnv1a64, median};
     use lamelle_jxr_bench::Error;
-    use lamelle_jxr_bench::jxr::{DECODERS, Scale, decoder, lib, pixels, scales};
+    use lamelle_jxr_bench::jxr::{AVX512, DECODERS, Scale, decoder, lib, pixels, scales};
     use std::fmt::Write as _;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -257,7 +257,7 @@ mod native {
             .filter(|(id, _)| {
                 wanted
                     .as_deref()
-                    .is_none_or(|it| it.split(',').any(|want| want == *id))
+                    .map_or(*id != AVX512, |it| it.split(',').any(|want| want == *id))
             })
             .collect();
         // the scenario of the rows names the scale and the processor family

@@ -7,7 +7,7 @@
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[allow(clippy::multiple_unsafe_ops_per_block)]
 mod avx2;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(feature = "avx512", any(target_arch = "x86", target_arch = "x86_64")))]
 #[allow(clippy::multiple_unsafe_ops_per_block)]
 mod avx512;
 #[cfg(target_arch = "aarch64")]
@@ -25,7 +25,7 @@ mod wasm;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) use avx2::{Avx2, V as V8, transpose as transpose8_within};
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(feature = "avx512", any(target_arch = "x86", target_arch = "x86_64")))]
 pub(crate) use avx512::{Avx512, V as V16, transpose_lanes, transpose_within};
 #[cfg(target_arch = "aarch64")]
 pub(crate) use neon::Neon;
@@ -63,14 +63,14 @@ pub(super) fn row32_mut(row: &mut [i32], x: usize) -> Option<&mut [i32; 32]> {
     row.get_mut(x..x.checked_add(32)?)?.try_into().ok()
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(feature = "avx512", any(target_arch = "x86", target_arch = "x86_64")))]
 /// The sixty-four samples of a row of a group of sixteen blocks, from column `x`.
 #[inline(always)]
 pub(super) fn row64(row: &[i32], x: usize) -> Option<&[i32; 64]> {
     row.get(x..x.checked_add(64)?)?.try_into().ok()
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(feature = "avx512", any(target_arch = "x86", target_arch = "x86_64")))]
 /// [`row64`], to write.
 #[inline(always)]
 pub(super) fn row64_mut(row: &mut [i32], x: usize) -> Option<&mut [i32; 64]> {

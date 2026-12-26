@@ -38,6 +38,7 @@ pub(crate) fn inverse_low(
         }
         let steps = [dc_step, low_pass_step];
         match Isa::current() {
+            #[cfg(feature = "avx512")]
             Isa::Avx512 if let Some(token) = super::vector::Avx512::detect() => {
                 // SAFETY: the processor has AVX-512 (`Avx512::detect`).
                 return unsafe { x86::avx512(token, low, steps, &limits, double) };
@@ -62,10 +63,11 @@ mod x86 {
     use core::arch::x86_64::*;
 
     use crate::native::reconstruct::lanes::{Lane, inverse_core_transform_lanes};
-    use crate::simd::vector::{
-        Avx512, V8, V16, transpose_lanes, transpose_within, transpose8_within,
-    };
+    #[cfg(feature = "avx512")]
+    use crate::simd::vector::{Avx512, V16, transpose_lanes, transpose_within};
+    use crate::simd::vector::{V8, transpose8_within};
 
+    #[cfg(feature = "avx512")]
     #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
     pub(super) fn avx512(
         token: Avx512,

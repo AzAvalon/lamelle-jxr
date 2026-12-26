@@ -60,7 +60,7 @@ pub(crate) fn filter_band<K: BlockKernel>(
         let x = run::<_, K>(super::vector::Sse2, &mut rows, x, right)?;
         rest::<K>(&mut rows, x, right)
     }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(feature = "avx512", any(target_arch = "x86", target_arch = "x86_64")))]
     #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
     fn avx512<K: BlockKernel>(
         token: super::vector::Avx512,
@@ -98,7 +98,7 @@ pub(crate) fn filter_band<K: BlockKernel>(
         Ok(())
     }
     match Isa::current() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(all(feature = "avx512", any(target_arch = "x86", target_arch = "x86_64")))]
         Isa::Avx512 => {
             let token = super::vector::Avx512::detect()?;
             // SAFETY: the processor has AVX-512 (`Avx512::detect`).
