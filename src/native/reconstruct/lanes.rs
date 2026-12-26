@@ -62,7 +62,7 @@ pub(crate) struct Prefilter;
 impl BlockKernel for InverseTransform {
     const BOUND: u32 = TRANSFORM_BOUND;
 
-    #[inline]
+    #[inline(always)]
     fn lanes<L: Lane>(values: &mut [L; 16]) {
         inverse_core_transform_lanes(values);
     }
@@ -76,7 +76,7 @@ impl BlockKernel for InverseTransform {
 impl BlockKernel for ForwardTransform {
     const BOUND: u32 = TRANSFORM_BOUND;
 
-    #[inline]
+    #[inline(always)]
     fn lanes<L: Lane>(values: &mut [L; 16]) {
         forward_core_transform_lanes(values);
     }
@@ -91,7 +91,7 @@ impl BlockKernel for ForwardTransform {
 impl BlockKernel for Postfilter {
     const BOUND: u32 = OVERLAP_BOUND;
 
-    #[inline]
+    #[inline(always)]
     fn lanes<L: Lane>(values: &mut [L; 16]) {
         inverse_overlap_filter_4x4_lanes(values);
     }
@@ -106,7 +106,7 @@ impl BlockKernel for Postfilter {
 impl BlockKernel for Prefilter {
     const BOUND: u32 = OVERLAP_BOUND;
 
-    #[inline]
+    #[inline(always)]
     fn lanes<L: Lane>(values: &mut [L; 16]) {
         forward_overlap_filter_4x4_lanes(values);
     }
@@ -192,26 +192,19 @@ impl Lane for i32 {
     }
 }
 
-/// Applies `operation` to the four elements `indices` of `values`, each
-/// read and written by its own index so that every one keeps a place of
-/// its own wherever the compiler does not unroll a loop over them.
-#[inline(always)]
-fn group<L: Lane>(
-    values: &mut [L; 16],
-    [a, b, c, d]: [usize; 4],
-    operation: impl FnOnce(&mut [L; 4]),
-) {
-    let mut lanes = [values[a], values[b], values[c], values[d]];
-    operation(&mut lanes);
-    [values[a], values[b], values[c], values[d]] = lanes;
-}
-
-/// [`group`] for two elements.
-#[inline(always)]
-fn pair<L: Lane>(values: &mut [L; 16], [a, b]: [usize; 2], operation: impl FnOnce(&mut [L; 2])) {
-    let mut lanes = [values[a], values[b]];
-    operation(&mut lanes);
-    [values[a], values[b]] = lanes;
+/// Applies `operation` to the elements `indices` of `values`, each read and
+/// written by its own index so that every one keeps a place of its own
+/// wherever the compiler does not unroll a loop over them.
+///
+/// A macro, so that the operation is called where it is named: passed to a
+/// function, its `call_once` is an instance of its own, without the vector
+/// features of the kernel, and every intrinsic in it is a call.
+macro_rules! group {
+    ($values:ident, [$($index:expr),+], $operation:ident $(, $argument:expr)*) => {{
+        let mut lanes = [$($values[$index]),+];
+        $operation(&mut lanes $(, $argument)*);
+        [$($values[$index]),+] = lanes;
+    }};
 }
 
 /// Mirrors `crate::math::transform::inverse_core_transform`.
@@ -221,25 +214,27 @@ pub(super) fn inverse_core_transform_lanes<L: Lane>(values: &mut [L; 16]) {
     for (source, destination) in INVERSE_PERMUTATION.into_iter().enumerate() {
         values[destination] = input[source];
     }
-    group(values, [0, 1, 4, 5], |lanes| t2x2h(lanes, 1));
-    group(values, [2, 3, 6, 7], inverse_todd);
-    group(values, [8, 12, 9, 13], inverse_todd);
-    group(values, [10, 11, 14, 15], inverse_todd_odd);
-    for indices in [[0, 3, 12, 15], [5, 6, 9, 10], [1, 2, 13, 14], [4, 7, 8, 11]] {
-        group(values, indices, |lanes| t2x2h(lanes, 0));
-    }
+    group!(values, [0, 1, 4, 5], t2x2h, 1);
+    group!(values, [2, 3, 6, 7], inverse_todd);
+    group!(values, [8, 12, 9, 13], inverse_todd);
+    group!(values, [10, 11, 14, 15], inverse_todd_odd);
+    group!(values, [0, 3, 12, 15], t2x2h, 0);
+    group!(values, [5, 6, 9, 10], t2x2h, 0);
+    group!(values, [1, 2, 13, 14], t2x2h, 0);
+    group!(values, [4, 7, 8, 11], t2x2h, 0);
 }
 
 /// Mirrors `crate::math::transform::forward_core_transform`.
 #[inline(always)]
 pub(super) fn forward_core_transform_lanes<L: Lane>(values: &mut [L; 16]) {
-    for indices in [[4, 7, 8, 11], [1, 2, 13, 14], [5, 6, 9, 10], [0, 3, 12, 15]] {
-        group(values, indices, |lanes| t2x2h(lanes, 0));
-    }
-    group(values, [10, 11, 14, 15], forward_todd_odd);
-    group(values, [8, 12, 9, 13], forward_todd);
-    group(values, [2, 3, 6, 7], forward_todd);
-    group(values, [0, 1, 4, 5], |lanes| t2x2h(lanes, 1));
+    group!(values, [4, 7, 8, 11], t2x2h, 0);
+    group!(values, [1, 2, 13, 14], t2x2h, 0);
+    group!(values, [5, 6, 9, 10], t2x2h, 0);
+    group!(values, [0, 3, 12, 15], t2x2h, 0);
+    group!(values, [10, 11, 14, 15], forward_todd_odd);
+    group!(values, [8, 12, 9, 13], forward_todd);
+    group!(values, [2, 3, 6, 7], forward_todd);
+    group!(values, [0, 1, 4, 5], t2x2h, 1);
     let input = *values;
     for (destination, source) in INVERSE_PERMUTATION.into_iter().enumerate() {
         values[destination] = input[source];
@@ -249,37 +244,45 @@ pub(super) fn forward_core_transform_lanes<L: Lane>(values: &mut [L; 16]) {
 /// Mirrors `crate::math::overlap::forward_overlap_filter_4x4`.
 #[inline(always)]
 pub(super) fn forward_overlap_filter_4x4_lanes<L: Lane>(values: &mut [L; 16]) {
-    for indices in [[0, 3, 12, 15], [1, 2, 13, 14], [4, 7, 8, 11], [5, 6, 9, 10]] {
-        group(values, indices, forward_hadamard_pre);
-    }
-    for indices in [[0, 15], [1, 14], [4, 11], [5, 10]] {
-        pair(values, indices, forward_scale);
-    }
-    group(values, [10, 11, 14, 15], forward_todd_odd_pre);
-    for indices in [[13, 12], [9, 8], [7, 3], [6, 2]] {
-        pair(values, indices, forward_rotate);
-    }
-    for indices in [[0, 3, 12, 15], [1, 2, 13, 14], [4, 7, 8, 11], [5, 6, 9, 10]] {
-        group(values, indices, |lanes| t2x2h(lanes, 0));
-    }
+    group!(values, [0, 3, 12, 15], forward_hadamard_pre);
+    group!(values, [1, 2, 13, 14], forward_hadamard_pre);
+    group!(values, [4, 7, 8, 11], forward_hadamard_pre);
+    group!(values, [5, 6, 9, 10], forward_hadamard_pre);
+    group!(values, [0, 15], forward_scale);
+    group!(values, [1, 14], forward_scale);
+    group!(values, [4, 11], forward_scale);
+    group!(values, [5, 10], forward_scale);
+    group!(values, [10, 11, 14, 15], forward_todd_odd_pre);
+    group!(values, [13, 12], forward_rotate);
+    group!(values, [9, 8], forward_rotate);
+    group!(values, [7, 3], forward_rotate);
+    group!(values, [6, 2], forward_rotate);
+    group!(values, [0, 3, 12, 15], t2x2h, 0);
+    group!(values, [1, 2, 13, 14], t2x2h, 0);
+    group!(values, [4, 7, 8, 11], t2x2h, 0);
+    group!(values, [5, 6, 9, 10], t2x2h, 0);
 }
 
 /// Mirrors `crate::math::overlap::inverse_overlap_filter_4x4`.
 #[inline(always)]
 pub(super) fn inverse_overlap_filter_4x4_lanes<L: Lane>(values: &mut [L; 16]) {
-    for indices in [[0, 3, 12, 15], [1, 2, 13, 14], [4, 7, 8, 11], [5, 6, 9, 10]] {
-        group(values, indices, |lanes| t2x2h(lanes, 0));
-    }
-    for indices in [[13, 12], [9, 8], [7, 3], [6, 2]] {
-        pair(values, indices, inverse_rotate);
-    }
-    group(values, [10, 11, 14, 15], inverse_todd_odd_post);
-    for indices in [[0, 15], [1, 14], [4, 11], [5, 10]] {
-        pair(values, indices, inverse_scale);
-    }
-    for indices in [[0, 3, 12, 15], [1, 2, 13, 14], [4, 7, 8, 11], [5, 6, 9, 10]] {
-        group(values, indices, inverse_hadamard_post);
-    }
+    group!(values, [0, 3, 12, 15], t2x2h, 0);
+    group!(values, [1, 2, 13, 14], t2x2h, 0);
+    group!(values, [4, 7, 8, 11], t2x2h, 0);
+    group!(values, [5, 6, 9, 10], t2x2h, 0);
+    group!(values, [13, 12], inverse_rotate);
+    group!(values, [9, 8], inverse_rotate);
+    group!(values, [7, 3], inverse_rotate);
+    group!(values, [6, 2], inverse_rotate);
+    group!(values, [10, 11, 14, 15], inverse_todd_odd_post);
+    group!(values, [0, 15], inverse_scale);
+    group!(values, [1, 14], inverse_scale);
+    group!(values, [4, 11], inverse_scale);
+    group!(values, [5, 10], inverse_scale);
+    group!(values, [0, 3, 12, 15], inverse_hadamard_post);
+    group!(values, [1, 2, 13, 14], inverse_hadamard_post);
+    group!(values, [4, 7, 8, 11], inverse_hadamard_post);
+    group!(values, [5, 6, 9, 10], inverse_hadamard_post);
 }
 
 #[inline(always)]
