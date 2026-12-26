@@ -48,6 +48,16 @@ fn vector_isas() -> Vec<&'static str> {
         .collect()
 }
 
+/// `LAMELLE_JXR_EXPECT_ISA` names a level that this run must cover: a processor or a build without
+/// it fails here, where the other tests would pass without a word.
+#[test]
+fn covers_the_expected_isa() {
+    if let Ok(name) = std::env::var("LAMELLE_JXR_EXPECT_ISA") {
+        let available = isa::available();
+        assert!(available.contains(&name.as_str()), "{name}: {available:?}");
+    }
+}
+
 fn band_matches<K: BlockKernel>(bound: u32) {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     for round in 0..rounds() {
@@ -156,6 +166,8 @@ fn yuv_rgb_matches_scalar() {
             let Some((done, got)) =
                 isa::with(name, || super::yuv_rgb8(rows, &mut out, reverse, scale))
             else {
+                let has_kernel = !matches!(name, "sse2" | "simd128");
+                assert!(!has_kernel, "{name} round {round}: no kernel");
                 continue;
             };
             assert_eq!(
