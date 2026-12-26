@@ -236,13 +236,15 @@ pub(crate) fn decode_hp_blocks(
     let mut window = reader.window_of(coded.count_ones() as usize * MAX_BLOCK_BITS)?;
     let mut coded = u32::from(coded);
     let mut count = 0;
+    let scan = scan.selected(direction);
     while coded != 0 {
         let nth = coded.trailing_zeros() as usize;
         coded &= coded - 1;
         let output = &mut blocks[order[nth] & 15];
         *output = [0; 16];
         let decoded = ac_block(&mut window, chroma, 1, state, |_, index, level| {
-            scan.place(direction, output, index, level)
+            scan.put(output, index, level);
+            Ok(())
         });
         match decoded {
             Ok(non_zero) => count += i32::from(non_zero),
