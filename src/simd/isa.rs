@@ -34,7 +34,7 @@ impl Isa {
     fn best() -> Self {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if std::is_x86_feature_detected!("avx2") {
-            return if has_avx512() {
+            return if super::vector::Avx512::detect().is_some() {
                 Self::Avx512
             } else {
                 Self::Avx2
@@ -84,15 +84,6 @@ impl Isa {
             }
         })
     }
-}
-
-/// Whether the processor has every AVX-512 extension [`Isa::Avx512`] stands for.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn has_avx512() -> bool {
-    std::is_x86_feature_detected!("avx512f")
-        && std::is_x86_feature_detected!("avx512bw")
-        && std::is_x86_feature_detected!("avx512vl")
-        && std::is_x86_feature_detected!("avx512vbmi")
 }
 
 #[cfg(any(test, feature = "fuzzing"))]

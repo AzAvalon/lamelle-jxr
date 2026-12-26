@@ -1,5 +1,5 @@
 //! AVX-512: sixteen blocks a group. As [`super::Avx2`], an [`Avx512`] value is the proof that the
-//! processor has F, BW and VL, which makes its instructions sound to run.
+//! processor has F, BW, VL and VBMI, which makes its instructions sound to run.
 
 #[cfg(target_arch = "x86")]
 use core::arch::x86::*;
@@ -35,7 +35,7 @@ impl Avx512 {
                 // SAFETY: the mask keeps the load to the values `samples` has.
                 *part = unsafe { _mm512_maskz_loadu_epi32(mask, samples.as_ptr()) };
             }
-            *values = transpose_within(parts).map(V);
+            *values = transpose_within(self, parts).map(V);
         }
         Some((all, within(&all, bound)))
     }
@@ -51,7 +51,7 @@ impl Avx512 {
     ) -> Option<()> {
         for (values, row) in v.as_chunks::<4>().0.iter().zip(rows) {
             let row = row.get_mut(x..x.checked_add(count)?)?;
-            for (part, samples) in transpose_within(values.map(|v| v.0))
+            for (part, samples) in transpose_within(self, values.map(|v| v.0))
                 .into_iter()
                 .zip(row.chunks_mut(16))
             {
@@ -63,10 +63,12 @@ impl Avx512 {
         Some(())
     }
 
+    /// The proof, where the processor has every extension: Ice Lake, Zen 4 and later.
     pub(crate) fn detect() -> Option<Self> {
         (std::is_x86_feature_detected!("avx512f")
             && std::is_x86_feature_detected!("avx512bw")
-            && std::is_x86_feature_detected!("avx512vl"))
+            && std::is_x86_feature_detected!("avx512vl")
+            && std::is_x86_feature_detected!("avx512vbmi"))
         .then_some(Self(()))
     }
 }
@@ -110,8 +112,8 @@ impl Lane for V {
 
 /// Transposes the 4 × 4 matrices of 32-bit values that each 128-bit lane of four vectors holds.
 #[inline(always)]
-pub(crate) fn transpose_within([a, b, c, d]: [__m512i; 4]) -> [__m512i; 4] {
-    // SAFETY: called where an `Avx512` is.
+pub(crate) fn transpose_within(_: Avx512, [a, b, c, d]: [__m512i; 4]) -> [__m512i; 4] {
+    // SAFETY: AVX-512 (`Avx512`).
     unsafe {
         let ab0 = _mm512_unpacklo_epi32(a, b);
         let ab1 = _mm512_unpackhi_epi32(a, b);
@@ -128,8 +130,8 @@ pub(crate) fn transpose_within([a, b, c, d]: [__m512i; 4]) -> [__m512i; 4] {
 
 /// Transposes the 4 × 4 matrix of the 128-bit lanes of four vectors.
 #[inline(always)]
-pub(crate) fn transpose_lanes([a, b, c, d]: [__m512i; 4]) -> [__m512i; 4] {
-    // SAFETY: called where an `Avx512` is.
+pub(crate) fn transpose_lanes(_: Avx512, [a, b, c, d]: [__m512i; 4]) -> [__m512i; 4] {
+    // SAFETY: AVX-512 (`Avx512`).
     unsafe {
         let ab0 = _mm512_shuffle_i32x4::<0x88>(a, b);
         let ab1 = _mm512_shuffle_i32x4::<0xdd>(a, b);
@@ -147,7 +149,7 @@ pub(crate) fn transpose_lanes([a, b, c, d]: [__m512i; 4]) -> [__m512i; 4] {
 /// The four columns of a row of sixteen blocks, each 128-bit lane holding those of every fourth
 /// block.
 #[inline(always)]
-fn load_row(row: &[i32; 64]) -> [__m512i; 4] {
+fn load_row(token: Avx512, row: &[i32; 64]) -> [__m512i; 4] {
     let p = row.as_ptr().cast::<__m512i>();
     // SAFETY: `row` has 64 values: 4 unaligned loads of 16 within it; AVX-512 (`Avx512`).
     let a = unsafe { _mm512_loadu_si512(p) };
@@ -157,12 +159,12 @@ fn load_row(row: &[i32; 64]) -> [__m512i; 4] {
     let c = unsafe { _mm512_loadu_si512(p.add(2)) };
     // SAFETY: as above.
     let d = unsafe { _mm512_loadu_si512(p.add(3)) };
-    transpose_within([a, b, c, d])
+    transpose_within(token, [a, b, c, d])
 }
 
 #[inline(always)]
-fn store_row(row: &mut [i32; 64], columns: [__m512i; 4]) {
-    let [a, b, c, d] = transpose_within(columns);
+fn store_row(token: Avx512, row: &mut [i32; 64], columns: [__m512i; 4]) {
+    let [a, b, c, d] = transpose_within(token, columns);
     let p = row.as_mut_ptr().cast::<__m512i>();
     // SAFETY: `row` has 64 values: 4 unaligned stores of 16 within it; AVX-512 (`Avx512`).
     unsafe { _mm512_storeu_si512(p, a) };
@@ -181,10 +183,10 @@ impl Group for Avx512 {
     #[inline(always)]
     fn load(self, rows: [&[i32]; 4], x: usize, bound: u32) -> Option<([V; 16], bool)> {
         let [a, b, c, d] = [
-            load_row(row64(rows[0], x)?),
-            load_row(row64(rows[1], x)?),
-            load_row(row64(rows[2], x)?),
-            load_row(row64(rows[3], x)?),
+            load_row(self, row64(rows[0], x)?),
+            load_row(self, row64(rows[1], x)?),
+            load_row(self, row64(rows[2], x)?),
+            load_row(self, row64(rows[3], x)?),
         ];
         let all = [
             a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], c[0], c[1], c[2], c[3], d[0], d[1],
@@ -198,10 +200,14 @@ impl Group for Avx512 {
     #[inline(always)]
     fn store(self, rows: &mut [&mut [i32]; 4], x: usize, v: &[V; 16]) -> Option<()> {
         let [r0, r1, r2, r3] = rows;
-        store_row(row64_mut(r0, x)?, [v[0].0, v[1].0, v[2].0, v[3].0]);
-        store_row(row64_mut(r1, x)?, [v[4].0, v[5].0, v[6].0, v[7].0]);
-        store_row(row64_mut(r2, x)?, [v[8].0, v[9].0, v[10].0, v[11].0]);
-        store_row(row64_mut(r3, x)?, [v[12].0, v[13].0, v[14].0, v[15].0]);
+        store_row(self, row64_mut(r0, x)?, [v[0].0, v[1].0, v[2].0, v[3].0]);
+        store_row(self, row64_mut(r1, x)?, [v[4].0, v[5].0, v[6].0, v[7].0]);
+        store_row(self, row64_mut(r2, x)?, [v[8].0, v[9].0, v[10].0, v[11].0]);
+        store_row(
+            self,
+            row64_mut(r3, x)?,
+            [v[12].0, v[13].0, v[14].0, v[15].0],
+        );
         Some(())
     }
 }
@@ -209,7 +215,7 @@ impl Group for Avx512 {
 /// Whether every magnitude is within `bound`, a power of two.
 #[inline(always)]
 fn within(values: &[V; 16], bound: u32) -> bool {
-    // SAFETY: called where an `Avx512` is.
+    // SAFETY: a `V` exists only on a processor with AVX-512 (`Avx512::detect`).
     unsafe {
         let bits = values.iter().fold(_mm512_setzero_si512(), |bits, v| {
             _mm512_or_si512(bits, _mm512_xor_si512(v.0, _mm512_srai_epi32::<31>(v.0)))
