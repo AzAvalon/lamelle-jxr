@@ -215,6 +215,47 @@ pub(crate) fn decode_hp_block(
     )
 }
 
+/// [`decode_hp_block`] for the blocks of one component macroblock whose bits
+/// `coded` sets, the `n`th of them `blocks[order[n]]`, one window over all of
+/// them: each block's high-pass positions are cleared, then decoded. Returns
+/// the coefficients decoded, or `None`, having read and changed nothing,
+/// where the packet may end first.
+#[expect(clippy::too_many_arguments, reason = "the state of one tile's band")]
+#[inline(never)]
+pub(crate) fn decode_hp_blocks(
+    reader: &mut PacketBitReader<'_>,
+    class: ComponentClass,
+    state: &mut AcVlcState,
+    scan: &mut AdaptiveHpScan,
+    direction: HpScanDirection,
+    blocks: &mut [[i32; 16]; 16],
+    order: &[usize],
+    coded: u16,
+) -> Option<Result<i32, EntropyError>> {
+    let chroma = class.is_chroma();
+    let mut window = reader.window_of(coded.count_ones() as usize * MAX_BLOCK_BITS)?;
+    let mut coded = u32::from(coded);
+    let mut count = 0;
+    while coded != 0 {
+        let nth = coded.trailing_zeros() as usize;
+        coded &= coded - 1;
+        let output = &mut blocks[order[nth] & 15];
+        *output = [0; 16];
+        let decoded = ac_block(&mut window, chroma, 1, state, |_, index, level| {
+            scan.place(direction, output, index, level)
+        });
+        match decoded {
+            Ok(non_zero) => count += i32::from(non_zero),
+            Err(error) => {
+                reader.resume(&window);
+                return Some(Err(error));
+            }
+        }
+    }
+    reader.resume(&window);
+    Some(Ok(count))
+}
+
 /// Decodes LP coefficients directly into their adaptive scan destinations.
 ///
 /// Placement order and results match [`decode_ac_block`] with each entry
@@ -775,6 +816,59 @@ mod tests {
             blocks += 1;
         }
         assert!(blocks > 200, "blocks: {blocks}");
+    }
+
+    #[test]
+    fn hp_blocks_of_one_window_match_blocks_one_by_one() {
+        let bytes: Vec<u8> = (0..16384_u32)
+            .map(|index| (index.wrapping_mul(2_654_435_761) >> 11).to_le_bytes()[0])
+            .collect();
+        let order: Vec<usize> = (0..16).rev().collect();
+        let mut successes = 0;
+        for coded in (1..=u16::MAX).step_by(97) {
+            let mut reader = PacketBitReader::new(&bytes);
+            reader.read_bits(u8::try_from(coded % 61).unwrap()).unwrap();
+            let mut single = reader.clone();
+            let mut state = AcVlcState::new();
+            let mut scan = AdaptiveHpScan::new();
+            let (mut single_state, mut single_scan) = (state.clone(), scan.clone());
+            let (mut blocks, mut expected) = ([[7; 16]; 16], [[7; 16]; 16]);
+            let together = decode_hp_blocks(
+                &mut reader,
+                ComponentClass::Luma,
+                &mut state,
+                &mut scan,
+                HpScanDirection::Vertical,
+                &mut blocks,
+                &order,
+                coded,
+            )
+            .unwrap();
+            let one_by_one = (0..16)
+                .filter(|nth| coded & (1 << nth) != 0)
+                .try_fold(0, |count, nth| {
+                    let output = &mut expected[order[nth]];
+                    *output = [0; 16];
+                    decode_hp_block(
+                        &mut single,
+                        ComponentClass::Luma,
+                        &mut single_state,
+                        &mut single_scan,
+                        HpScanDirection::Vertical,
+                        output,
+                    )
+                    .map(|non_zero| count + i32::from(non_zero))
+                });
+            assert_eq!(together, one_by_one);
+            assert_eq!(reader.bit_position(), single.bit_position());
+            assert_eq!(state, single_state);
+            if together.is_ok() {
+                assert_eq!(blocks, expected);
+                assert_eq!(scan, single_scan);
+                successes += 1;
+            }
+        }
+        assert!(successes > 100, "successes: {successes}");
     }
 
     #[cfg_attr(miri, ignore = "exhaustive, scalar code only: too slow under Miri")]

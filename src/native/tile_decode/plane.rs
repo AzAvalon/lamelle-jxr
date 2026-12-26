@@ -20,7 +20,7 @@ use crate::native::{
     ImagePlaneHeader,
     entropy::{
         ComponentClass, HpScanDirection, PacketBitReader, TileEntropyState, decode_dc_coefficient,
-        decode_hp_block, decode_lp_block, decode_lp_refinement,
+        decode_hp_block, decode_hp_blocks, decode_lp_block, decode_lp_refinement,
     },
 };
 
@@ -529,6 +529,31 @@ impl<'a> PlaneReader<'a> {
             visit &= (1 << order.len()) - 1;
             *dirty = if refined { u16::MAX } else { coded };
             let blocks = coefficients.as_chunks_mut::<16>().0;
+            // Nothing follows the blocks of a frequency-mode packet: they
+            // are read together.
+            if matches!(payload, HighpassPayload::VlcOnly)
+                && let Ok(blocks) = <&mut [[i32; 16]; 16]>::try_from(&mut *blocks)
+            {
+                // blocks coded before and not now
+                let mut stale = visit & !u32::from(coded);
+                if let Some(count) = decode_hp_blocks(
+                    reader,
+                    ComponentClass::of(component),
+                    &mut self.entropy.hp_vlc,
+                    &mut self.entropy.hp_scan,
+                    scan,
+                    blocks,
+                    order,
+                    coded,
+                ) {
+                    lap_mean[class] += count?;
+                    while stale != 0 {
+                        blocks[order[stale.trailing_zeros() as usize] & 15] = [0; 16];
+                        stale &= stale - 1;
+                    }
+                    continue;
+                }
+            }
             while visit != 0 {
                 let nth = visit.trailing_zeros() as usize;
                 visit &= visit - 1;
