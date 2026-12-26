@@ -38,9 +38,9 @@ pub(crate) fn inverse_low(
         }
         let steps = [dc_step, low_pass_step];
         match Isa::current() {
-            Isa::Avx512 if super::vector::Avx512::detect().is_some() => {
-                // SAFETY: the processor has AVX-512 F, BW and VL (`Avx512::detect`).
-                return unsafe { x86::avx512(low, steps, &limits, double) };
+            Isa::Avx512 if let Some(token) = super::vector::Avx512::detect() => {
+                // SAFETY: the processor has AVX-512 (`Avx512::detect`).
+                return unsafe { x86::avx512(token, low, steps, &limits, double) };
             }
             Isa::Avx2 if super::vector::Avx2::detect().is_some() => {
                 // SAFETY: the processor has AVX2 (`Avx2::detect`).
@@ -62,10 +62,13 @@ mod x86 {
     use core::arch::x86_64::*;
 
     use crate::native::reconstruct::lanes::{Lane, inverse_core_transform_lanes};
-    use crate::simd::vector::{V8, V16, transpose_lanes, transpose_within, transpose8_within};
+    use crate::simd::vector::{
+        Avx512, V8, V16, transpose_lanes, transpose_within, transpose8_within,
+    };
 
     #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
     pub(super) fn avx512(
+        token: Avx512,
         low: &mut [[i32; 16]; 16],
         steps: [&[u32; 16]; 2],
         limits: &[[u32; 16]; 2],
@@ -76,11 +79,11 @@ mod x86 {
         // Its own inverse: macroblocks by element to elements by macroblock and back.
         let transpose = |rows: [__m512i; 16]| {
             let quads: [[__m512i; 4]; 4] = core::array::from_fn(|q| {
-                transpose_within(core::array::from_fn(|i| rows[4 * q + i]))
+                transpose_within(token, core::array::from_fn(|i| rows[4 * q + i]))
             });
             let mut out = rows;
             for j in 0..4 {
-                let lanes = transpose_lanes(core::array::from_fn(|q| quads[q][j]));
+                let lanes = transpose_lanes(token, core::array::from_fn(|q| quads[q][j]));
                 for (i, lane) in lanes.into_iter().enumerate() {
                     out[4 * i + j] = lane;
                 }

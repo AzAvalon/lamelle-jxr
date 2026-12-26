@@ -101,7 +101,7 @@ pub(crate) fn filter_band<K: BlockKernel>(
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Isa::Avx512 => {
             let token = super::vector::Avx512::detect()?;
-            // SAFETY: the processor has AVX-512 F, BW and VL (`Avx512::detect`).
+            // SAFETY: the processor has AVX-512 (`Avx512::detect`).
             Some(unsafe { avx512::<K>(token, band, stride, left, right) })
         }
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

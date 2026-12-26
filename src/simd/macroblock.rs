@@ -44,9 +44,11 @@ pub(crate) fn inverse_macroblock(
         // A coefficient of at most this magnitude scales to at most the bound.
         let limit = BOUND / multiplier.cast_unsigned();
         match Isa::current() {
-            Isa::Avx512 if super::vector::Avx512::detect().is_some() => {
-                // SAFETY: the processor has AVX-512 F, BW and VL (`Avx512::detect`).
-                return unsafe { x86::avx512(high, multiplier, limit, dc, rows, width, column) };
+            Isa::Avx512 if let Some(token) = super::vector::Avx512::detect() => {
+                // SAFETY: the processor has AVX-512 (`Avx512::detect`).
+                return unsafe {
+                    x86::avx512(token, high, multiplier, limit, dc, rows, width, column)
+                };
             }
             Isa::Avx2 if super::vector::Avx2::detect().is_some() => {
                 // SAFETY: the processor has AVX2 (`Avx2::detect`).
@@ -69,7 +71,7 @@ mod x86 {
 
     use super::BOUND;
     use crate::native::reconstruct::lanes::inverse_core_transform_lanes;
-    use crate::simd::vector::{V8, V16, transpose_lanes, transpose_within};
+    use crate::simd::vector::{Avx512, V8, V16, transpose_lanes, transpose_within};
 
     /// Whether every magnitude whose OR (less one for a negative value) is `bits`
     /// is at most `limit`.
@@ -79,6 +81,7 @@ mod x86 {
 
     #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
     pub(super) fn avx512(
+        token: Avx512,
         high: Option<&[i32; 256]>,
         multiplier: i32,
         limit: u32,
@@ -115,11 +118,11 @@ mod x86 {
         if _mm512_mask_reduce_or_epi32(0xfffe, any) != 0 {
             // Blocks by element to elements by block.
             let quads: [[__m512i; 4]; 4] = core::array::from_fn(|q| {
-                transpose_within(core::array::from_fn(|i| blocks[4 * q + i]))
+                transpose_within(token, core::array::from_fn(|i| blocks[4 * q + i]))
             });
             let factor = _mm512_set1_epi32(multiplier);
             for j in 0..4 {
-                let lanes = transpose_lanes(core::array::from_fn(|q| quads[q][j]));
+                let lanes = transpose_lanes(token, core::array::from_fn(|q| quads[q][j]));
                 for (i, lane) in lanes.into_iter().enumerate() {
                     values[4 * i + j] = V16(_mm512_mullo_epi32(lane, factor));
                 }
@@ -133,9 +136,9 @@ mod x86 {
             inverse_core_transform_lanes(&mut values);
         }
         for (r, columns) in values.as_chunks::<4>().0.iter().enumerate() {
-            let within = transpose_within(columns.map(|v| v.0));
+            let within = transpose_within(token, columns.map(|v| v.0));
             // One vector a sample row: row `r` of the four blocks of a block row.
-            for (i, line) in transpose_lanes(within).into_iter().enumerate() {
+            for (i, line) in transpose_lanes(token, within).into_iter().enumerate() {
                 let start = (4 * i + r) * width + column;
                 let target = &mut rows[start..start + 16];
                 // SAFETY: `target` has 16 values: one unaligned store.

@@ -58,10 +58,7 @@ pub(crate) fn yuv_rgb8(
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Isa::Avx512 => {
             let token = super::vector::Avx512::detect()?;
-            if !std::is_x86_feature_detected!("avx512vbmi") {
-                return None;
-            }
-            // SAFETY: the processor has AVX-512 F, BW, VL (`Avx512::detect`) and VBMI.
+            // SAFETY: the processor has AVX-512 (`Avx512::detect`).
             Some(unsafe { avx512(token, [y, u, v], out, reverse, scale) })
         }
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
