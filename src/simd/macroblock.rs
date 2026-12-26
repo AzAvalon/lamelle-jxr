@@ -107,10 +107,10 @@ mod x86 {
         }
         // The first coefficient of each block is not read.
         let bits = _mm512_mask_reduce_or_epi32(0xfffe, bits).cast_unsigned();
-        let mut values = [V16(zero); 16];
         if !within(bits, limit) {
             return false;
         }
+        let mut values = [V16(zero); 16];
         if _mm512_mask_reduce_or_epi32(0xfffe, any) != 0 {
             // Blocks by element to elements by block.
             let quads: [[__m512i; 4]; 4] = core::array::from_fn(|q| {
@@ -123,9 +123,14 @@ mod x86 {
                     values[4 * i + j] = V16(_mm512_mullo_epi32(lane, factor));
                 }
             }
+            values[0] = V16(dc);
+            inverse_core_transform_lanes(&mut values);
+        } else {
+            // A second copy of the transform, which the compiler reduces to
+            // what a block of a DC coefficient alone takes.
+            values[0] = V16(dc);
+            inverse_core_transform_lanes(&mut values);
         }
-        values[0] = V16(dc);
-        inverse_core_transform_lanes(&mut values);
         for (r, columns) in values.as_chunks::<4>().0.iter().enumerate() {
             let within = transpose_within(columns.map(|v| v.0));
             // One vector a sample row: row `r` of the four blocks of a block row.
@@ -174,6 +179,7 @@ mod x86 {
         // Eight blocks, two block rows, a half.
         for (half, &dc) in dcs.iter().enumerate() {
             let mut values = [V8(zero); 16];
+            let mut nonzero = false;
             if let Some(high) = high {
                 let blocks = &high.as_chunks::<128>().0[half];
                 // As in [`avx512`].
@@ -202,12 +208,17 @@ mod x86 {
                 if !within(reduce(bits), limit) {
                     return false;
                 }
-                if reduce(any) == 0 {
-                    values = [V8(zero); 16];
-                }
+                nonzero = reduce(any) != 0;
             }
-            values[0] = V8(dc);
-            inverse_core_transform_lanes(&mut values);
+            if nonzero {
+                values[0] = V8(dc);
+                inverse_core_transform_lanes(&mut values);
+            } else {
+                // As in [`avx512`].
+                values = [V8(zero); 16];
+                values[0] = V8(dc);
+                inverse_core_transform_lanes(&mut values);
+            }
             for (r, columns) in values.as_chunks::<4>().0.iter().enumerate() {
                 let [a, b, c, d] = transpose8_within(columns.map(|v| v.0));
                 // Lane `i` of each holds row `r` of block row `i` of the half.
