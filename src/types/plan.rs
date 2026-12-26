@@ -28,6 +28,10 @@ pub struct MacroblockMetadata {
     pub coefficient_offsets: Vec<u32>,
     pub quantizers: Vec<QuantizerSet>,
     pub bands: Vec<BandPresence>,
+    /// Where set, every high-pass coefficient of the macroblock is zero, and
+    /// only the first of each 16 it stores is written: the other 15 hold
+    /// whatever the arena held before.
+    pub high_pass_zero: Vec<bool>,
     /// Macroblock column in the extended coded plane.
     pub coded_x: Vec<u32>,
     /// Macroblock row in the extended coded plane.
@@ -45,6 +49,7 @@ impl MacroblockMetadata {
         let lengths = [
             self.quantizers.len(),
             self.bands.len(),
+            self.high_pass_zero.len(),
             self.coded_x.len(),
             self.coded_y.len(),
         ];
@@ -98,6 +103,7 @@ impl CoefficientArena {
             metadata.coefficient_offsets.capacity() * size_of::<u32>(),
             metadata.quantizers.capacity() * size_of::<QuantizerSet>(),
             metadata.bands.capacity() * size_of::<BandPresence>(),
+            metadata.high_pass_zero.capacity() * size_of::<bool>(),
             metadata.coded_x.capacity() * size_of::<u32>(),
             metadata.coded_y.capacity() * size_of::<u32>(),
         ];

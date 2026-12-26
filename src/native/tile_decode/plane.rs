@@ -713,6 +713,7 @@ impl<'a> PlaneReader<'a> {
                     bands: self.bands,
                     prediction: state.dc_mode,
                     hp_prediction: state.hp_direction,
+                    high_pass_zero: false,
                 },
             )?;
         }
