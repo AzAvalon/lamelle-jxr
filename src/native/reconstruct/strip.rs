@@ -487,9 +487,14 @@ impl ComponentStrip {
 
     /// Bytes of storage retained between strips.
     pub(crate) fn retained_bytes(&self) -> usize {
+        #[cfg(feature = "simd")]
+        let deferred = self.deferred.capacity() * size_of::<usize>();
+        #[cfg(not(feature = "simd"))]
+        let deferred = 0;
         self.low
             .retained_bytes()
             .saturating_add(self.samples.retained_bytes())
+            .saturating_add(deferred)
     }
 
     /// Reconstruction stages that used native vector groups in this strip.
