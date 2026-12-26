@@ -64,7 +64,7 @@ where jxrlib reads on into whatever follows the packet. A colour image coded as 
 
 | Feature | What it adds |
 |---|---|
-| `simd` (default) | The vector kernels: SSE2 and AVX2 on x86-64 (chosen at run time), NEON on aarch64, `simd128` on WebAssembly. `LAMELLE_JXR_SIMD=scalar` (or `sse2`) caps them. This is the only code with `unsafe`: without the feature, the crate forbids `unsafe` and gives the same pixels, more slowly. |
+| `simd` (default) | The vector kernels: SSE2, AVX2 and AVX-512 on x86-64 (chosen at run time), NEON on aarch64, `simd128` on WebAssembly. `LAMELLE_JXR_SIMD=scalar` (or `sse2`, `avx2`) caps them. This is the only code with `unsafe`: without the feature, the crate forbids `unsafe` and gives the same pixels, more slowly. |
 | `fuzzing` | The entry points of the fuzz targets. They are not part of the API. |
 
 ## Speed

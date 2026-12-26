@@ -1,6 +1,6 @@
 //! The instruction set the kernels use: the best the processor has, chosen once, at most what
-//! `LAMELLE_JXR_SIMD` allows, for tests: `scalar` on any processor, `sse2` on one with AVX2. Any
-//! other value leaves the best.
+//! `LAMELLE_JXR_SIMD` allows, for tests: `scalar` on any processor, `sse2` on one with AVX2,
+//! `avx2` on one with AVX-512. Any other value leaves the best.
 
 use std::sync::OnceLock;
 
@@ -10,6 +10,9 @@ pub(crate) enum Isa {
     Scalar,
     Sse2,
     Avx2,
+    /// AVX2, and AVX-512 where a kernel has it (F, BW, VL and VBMI: Ice Lake, Zen 4 and later,
+    /// which leaves out the processors that lower their clock the most).
+    Avx512,
     Neon,
     Simd128,
 }
@@ -20,6 +23,7 @@ impl Isa {
             "scalar" => Self::Scalar,
             "sse2" => Self::Sse2,
             "avx2" => Self::Avx2,
+            "avx512" => Self::Avx512,
             "neon" => Self::Neon,
             "simd128" => Self::Simd128,
             _ => return None,
@@ -30,7 +34,11 @@ impl Isa {
     fn best() -> Self {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if std::is_x86_feature_detected!("avx2") {
-            return Self::Avx2;
+            return if has_avx512() {
+                Self::Avx512
+            } else {
+                Self::Avx2
+            };
         }
         #[cfg(all(
             any(target_arch = "x86", target_arch = "x86_64"),
@@ -43,6 +51,17 @@ impl Isa {
         return Self::Simd128;
         #[allow(unreachable_code, reason = "reached on targets without vector kernels")]
         Self::Scalar
+    }
+
+    /// Whether a processor whose best is `best` can run `self` instead: `scalar` anywhere, an
+    /// earlier x86 set below a later one. Another family is no cap (the order of the variants is
+    /// not an order across families: `sse2` is below `neon`).
+    fn caps(self, best: Self) -> bool {
+        self == Self::Scalar
+            || self == best
+            || (matches!(best, Self::Avx2 | Self::Avx512)
+                && matches!(self, Self::Sse2 | Self::Avx2)
+                && self < best)
     }
 
     pub(crate) fn current() -> Self {
@@ -59,15 +78,21 @@ impl Isa {
         *CURRENT.get_or_init(|| {
             let best = Self::best();
             let cap = std::env::var("LAMELLE_JXR_SIMD").ok();
-            // `scalar` anywhere, `sse2` below AVX2; the name of another family is no cap (the
-            // order of the variants is not an order across families: `sse2` is below `neon`).
             match cap.as_deref().and_then(Self::named) {
-                Some(Self::Scalar) => Self::Scalar,
-                Some(Self::Sse2) if best == Self::Avx2 => Self::Sse2,
+                Some(cap) if cap.caps(best) => cap,
                 _ => best,
             }
         })
     }
+}
+
+/// Whether the processor has every AVX-512 extension [`Isa::Avx512`] stands for.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn has_avx512() -> bool {
+    std::is_x86_feature_detected!("avx512f")
+        && std::is_x86_feature_detected!("avx512bw")
+        && std::is_x86_feature_detected!("avx512vl")
+        && std::is_x86_feature_detected!("avx512vbmi")
 }
 
 #[cfg(any(test, feature = "fuzzing"))]
@@ -85,13 +110,12 @@ pub(crate) fn available() -> Vec<&'static str> {
         ("scalar", Isa::Scalar),
         ("sse2", Isa::Sse2),
         ("avx2", Isa::Avx2),
+        ("avx512", Isa::Avx512),
         ("neon", Isa::Neon),
         ("simd128", Isa::Simd128),
     ]
     .into_iter()
-    .filter(|&(_, isa)| {
-        isa == Isa::Scalar || isa == best || (isa == Isa::Sse2 && best == Isa::Avx2)
-    })
+    .filter(|&(_, isa)| isa.caps(best))
     .map(|(name, _)| name)
     .collect()
 }

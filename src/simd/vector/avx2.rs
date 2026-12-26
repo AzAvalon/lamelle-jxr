@@ -21,7 +21,7 @@ impl Avx2 {
 
 /// Eight 32-bit lanes; made only from an [`Avx2`].
 #[derive(Clone, Copy)]
-pub(crate) struct V(__m256i);
+pub(crate) struct V(pub(crate) __m256i);
 
 impl Lane for V {
     #[inline(always)]
@@ -58,7 +58,7 @@ impl Lane for V {
 
 /// Transposes the 4 × 4 matrices of each 128-bit half of `r`.
 #[inline(always)]
-fn transpose([a, b, c, d]: [__m256i; 4]) -> [__m256i; 4] {
+pub(crate) fn transpose([a, b, c, d]: [__m256i; 4]) -> [__m256i; 4] {
     // SAFETY: called from `Avx2` methods only.
     unsafe {
         let ab0 = _mm256_unpacklo_epi32(a, b);
