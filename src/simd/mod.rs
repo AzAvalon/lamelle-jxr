@@ -30,7 +30,7 @@ pub(crate) use color::{Scale8, yuv_rgb8};
 pub(crate) use isa::{available as available_isas, with as with_isa};
 pub(crate) use lanes::filter_band;
 pub(crate) use low::inverse_low;
-pub(crate) use macroblock::inverse_macroblock;
+pub(crate) use macroblock::{inverse_macroblock, transforms_macroblocks};
 pub(crate) use pack::pack_u8;
 
 #[cfg(test)]

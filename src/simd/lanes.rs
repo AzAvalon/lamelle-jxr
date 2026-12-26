@@ -74,7 +74,8 @@ pub(crate) fn filter_band<K: BlockKernel>(
         // The windows left, all at once under a mask.
         let count = right.saturating_sub(x) & !3;
         if count > 0 {
-            let geometry = ReconstructionError::InvalidPlaneGeometry("block group outside its rows");
+            let geometry =
+                ReconstructionError::InvalidPlaneGeometry("block group outside its rows");
             let (mut values, within) = token
                 .load_part(
                     [&*rows[0], &*rows[1], &*rows[2], &*rows[3]],

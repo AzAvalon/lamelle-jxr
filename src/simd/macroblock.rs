@@ -2,11 +2,21 @@
 //! holds them (16 a block, blocks in raster order) straight to its samples: one lane a block, so
 //! no pass copies the coefficients into the sample rows first.
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use super::isa::Isa;
 
 /// Exclusive magnitude bound of the transform's inputs, `BlockKernel::BOUND` of the inverse
 /// transform.
 const BOUND: u32 = 1 << 25;
+
+/// Whether there are vectors for [`inverse_macroblock`] and [`super::inverse_low`]: AVX2 or
+/// AVX-512. Elsewhere the callers keep to the passes over sample rows, which have their own.
+pub(crate) fn transforms_macroblocks() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    return matches!(Isa::current(), Isa::Avx2 | Isa::Avx512);
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    false
+}
 
 /// Stores the samples of a macroblock of 16 blocks into `rows`, its 16 sample rows `width`
 /// apart, from column `column`: the inverse core transform of each block of `high` with every
@@ -34,19 +44,13 @@ pub(crate) fn inverse_macroblock(
         // A coefficient of at most this magnitude scales to at most the bound.
         let limit = BOUND / multiplier.cast_unsigned();
         match Isa::current() {
-            Isa::Avx512 => {
-                if super::vector::Avx512::detect().is_some() {
-                    // SAFETY: the processor has AVX-512 F, BW and VL (`Avx512::detect`).
-                    return unsafe {
-                        x86::avx512(high, multiplier, limit, dc, rows, width, column)
-                    };
-                }
+            Isa::Avx512 if super::vector::Avx512::detect().is_some() => {
+                // SAFETY: the processor has AVX-512 F, BW and VL (`Avx512::detect`).
+                return unsafe { x86::avx512(high, multiplier, limit, dc, rows, width, column) };
             }
-            Isa::Avx2 => {
-                if super::vector::Avx2::detect().is_some() {
-                    // SAFETY: the processor has AVX2 (`Avx2::detect`).
-                    return unsafe { x86::avx2(high, multiplier, limit, dc, rows, width, column) };
-                }
+            Isa::Avx2 if super::vector::Avx2::detect().is_some() => {
+                // SAFETY: the processor has AVX2 (`Avx2::detect`).
+                return unsafe { x86::avx2(high, multiplier, limit, dc, rows, width, column) };
             }
             _ => {}
         }
@@ -87,10 +91,7 @@ mod x86 {
         // SAFETY: `dc` has 16 values: one unaligned load.
         let dc = unsafe { _mm512_loadu_si512(dc.as_ptr().cast()) };
         let magnitude = |v| _mm512_xor_si512(v, _mm512_srai_epi32::<31>(v));
-        if !within(
-            _mm512_reduce_or_epi32(magnitude(dc)).cast_unsigned(),
-            BOUND,
-        ) {
+        if !within(_mm512_reduce_or_epi32(magnitude(dc)).cast_unsigned(), BOUND) {
             return false;
         }
         let mut blocks = [zero; 16];
@@ -189,7 +190,9 @@ mod x86 {
                     let pairs = core::array::from_fn(|k| {
                         let pair: (&[i32; 4], &[i32; 4]) = (
                             blocks[16 * k + 4 * r..].first_chunk().unwrap_or(&[0; 4]),
-                            blocks[16 * k + 64 + 4 * r..].first_chunk().unwrap_or(&[0; 4]),
+                            blocks[16 * k + 64 + 4 * r..]
+                                .first_chunk()
+                                .unwrap_or(&[0; 4]),
                         );
                         // SAFETY: each half has 4 values: two unaligned loads.
                         unsafe {

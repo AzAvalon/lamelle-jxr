@@ -183,7 +183,11 @@ fn macroblock_matches_scalar() {
         for value in &mut high {
             // extremes in one round of sixteen only, so that most blocks take the vectors
             let small = (rng.next() % (2 * u64::from(limit))) as i32 - limit.cast_signed();
-            *value = if round % 16 == 15 { rng.value(limit) } else { small };
+            *value = if round % 16 == 15 {
+                rng.value(limit)
+            } else {
+                small
+            };
         }
         let dc: [i32; 16] = core::array::from_fn(|_| (rng.next() % 8192) as i32 - 4096);
         let zeros = round % 8 == 0;
@@ -231,7 +235,7 @@ fn low_matches_scalar() {
         let plain = round % 8 != 7;
         let mut steps = || -> [u32; 16] {
             core::array::from_fn(|_| {
-                if !plain && rng.next() % 64 == 0 {
+                if !plain && rng.next().is_multiple_of(64) {
                     u32::MAX
                 } else {
                     1 + (rng.next() % 512) as u32

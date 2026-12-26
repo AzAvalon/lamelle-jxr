@@ -25,7 +25,7 @@ use crate::native::{CpuCapabilities, executor::Executor};
 
 use super::{
     ReconstructionConfig, ReconstructionError,
-    lanes::{InverseTransform, Postfilter, SimdReporter, apply_block, simd_used, transform_rows},
+    lanes::{InverseTransform, Postfilter, SimdReporter, simd_used, transform_rows},
     overlap::{OverlapKernel, OverlapPlane, apply_overlap_rows},
     pipeline::{
         dequantize_high_pass_into, dequantize_low, inverse_first_level, place_low,
@@ -35,7 +35,7 @@ use super::{
 };
 
 #[cfg(feature = "simd")]
-use super::pipeline::high_pass_blocks;
+use super::{lanes::apply_block, pipeline::high_pass_blocks};
 
 /// Quantized macroblocks of one component, read by position in its plane.
 ///
@@ -389,6 +389,7 @@ pub(crate) struct ComponentStrip {
     direct: bool,
     /// Columns of the macroblock row being placed whose blocks wait for the
     /// checked transform.
+    #[cfg(feature = "simd")]
     deferred: Vec<usize>,
     simd: ReconstructionSimd,
 }
@@ -420,7 +421,11 @@ impl ComponentStrip {
         self.finished = first_row * plan.macroblock_height();
         self.placed = first_row;
         self.transformed = first_row;
-        self.direct = cfg!(feature = "simd")
+        #[cfg(feature = "simd")]
+        let vectors = crate::simd::transforms_macroblocks();
+        #[cfg(not(feature = "simd"))]
+        let vectors = false;
+        self.direct = vectors
             && plan.config.overlap != OverlapMode::Two
             && plan.block_columns == 4
             && block_rows == 4;
