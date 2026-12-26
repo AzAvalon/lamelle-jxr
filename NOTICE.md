@@ -21,8 +21,8 @@ lamelle-jxr is derived from the jxr crates 0.5.3 (JPEG XR in Rust):
   the batch API and the `j2k-core` dependency are removed.
 - No thread pool: rayon is replaced by an executor that runs every task on the calling thread.
 - The `fearless_simd` kernels (transform, overlap filter, 8-bit stores) are replaced by
-  `core::arch` kernels (module `simd`, feature `simd`): SSE2, AVX2 (eight blocks a vector), NEON
-  and WebAssembly `simd128`, chosen at run time and capped by `LAMELLE_JXR_SIMD`, plus a YUV to
+  `core::arch` kernels (module `simd`, feature `simd`): SSE2, AVX2 (eight blocks a vector),
+  AVX-512 (sixteen), NEON and WebAssembly `simd128`, chosen at run time and capped by `LAMELLE_JXR_SIMD`, plus a YUV to
   RGB/BGR 8-bit store.
 - Reduced-resolution decodes keep the low bands of each macroblock only, not a full-size
   macroblock array. High-pass prediction is resolved when coefficients are stored, and

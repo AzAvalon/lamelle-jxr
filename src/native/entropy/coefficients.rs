@@ -432,7 +432,7 @@ impl BlockSource for BitWindow<'_> {
 }
 
 /// The level of an escaped `ABS_LEVEL_INDEX`: at most 38 bits and a level
-/// below 2^30. Takes the window by value, so that the caller's stays in
+/// of at most 2^30 + 1. Takes the window by value, so that the caller's stays in
 /// registers.
 #[cold]
 #[inline(never)]
