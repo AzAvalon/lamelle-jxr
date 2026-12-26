@@ -4,6 +4,11 @@
 
 use super::isa;
 use crate::native::reconstruct::lanes::{BlockKernel, InverseTransform, Postfilter, apply_block};
+use crate::native::reconstruct::{
+    ComponentStrip, MacroblockSource, MacroblockView, ReconstructionConfig, ReconstructionError,
+    TilePartition,
+};
+use crate::types::{BandPresence, OverlapMode, QuantizerSet};
 
 struct Rng(u64);
 
@@ -368,6 +373,67 @@ fn low_limits() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A row of macroblocks by their high-pass coefficients.
+struct Row<'a>(&'a [[i32; 256]]);
+
+impl MacroblockSource for Row<'_> {
+    fn macroblock(&self, x: usize, _: usize) -> Result<MacroblockView<'_>, ReconstructionError> {
+        Ok(MacroblockView {
+            low: core::array::from_fn(|i| (x * 16 + i) as i32 * 9 - 200),
+            high: &self.0[x],
+            high_pass_zero: false,
+            quantizers: QuantizerSet {
+                dc: 4,
+                low_pass: 3,
+                high_pass: 1,
+            },
+            bands: BandPresence::All,
+        })
+    }
+}
+
+/// A macroblock with a coefficient beyond the bound, between two that the vectors take. The AVX2
+/// kernel transforms blocks 0 to 7 first: from block 8 on, it gives up on a macroblock half of
+/// which it has stored.
+#[test]
+fn strip_with_a_declined_macroblock_matches_scalar() {
+    let config = ReconstructionConfig {
+        macroblock_origin_x: 0,
+        macroblock_origin_y: 0,
+        macroblocks_x: 3,
+        macroblocks_y: 1,
+        block_columns: 4,
+        block_rows: 4,
+        scale_after_first_transform: false,
+        overlap: OverlapMode::None,
+        tiles: TilePartition {
+            column_boundaries: vec![0, 3],
+            row_boundaries: vec![0, 1],
+            hard_boundaries: false,
+        },
+    };
+    let mut rng = Rng(17);
+    for block in [0, 7, 8, 12, 15] {
+        let mut row: [[i32; 256]; 3] =
+            core::array::from_fn(|_| core::array::from_fn(|_| (rng.next() % 512) as i32 - 256));
+        row[1][block * 16 + 6] = (1 << 25) + 1;
+        let samples = |name| {
+            isa::with(name, || {
+                let mut strip = ComponentStrip::default();
+                strip.begin(&config, None, 0, 1).unwrap();
+                strip.push_rows(&Row(&row), 0..1).unwrap();
+                strip.flush().unwrap();
+                assert_eq!(strip.finished(), 16);
+                strip.rows(0..16).to_vec()
+            })
+        };
+        let expected = samples("scalar");
+        for name in vector_isas() {
+            assert_eq!(samples(name), expected, "{name} block {block}");
         }
     }
 }
