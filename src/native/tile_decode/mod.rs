@@ -195,6 +195,7 @@ fn macroblock_capacity(metadata: &MacroblockMetadata) -> usize {
         metadata.coefficient_offsets.capacity(),
         metadata.quantizers.capacity(),
         metadata.bands.capacity(),
+        metadata.high_pass_zero.capacity(),
         metadata.coded_x.capacity(),
         metadata.coded_y.capacity(),
     ]
@@ -212,8 +213,9 @@ fn prepare_reusable_arena(
     let reused = arena.coefficients.capacity() >= coefficient_count
         && arena.planes.capacity() >= component_count
         && macroblock_capacity(&arena.macroblocks) >= macroblock_count;
-    // Tile decoders overwrite every element, so retained values are never
-    // read and reused storage is resized without clearing it first.
+    // Tile decoders overwrite every element but those a macroblock's
+    // `high_pass_zero` marks, which reconstruction does not read, so reused
+    // storage is resized without clearing it first.
     if arena.coefficients.capacity() < coefficient_count {
         arena.coefficients = vec![0; coefficient_count];
     } else {
@@ -227,6 +229,7 @@ fn prepare_reusable_arena(
     metadata.coefficient_offsets.clear();
     metadata.quantizers.clear();
     metadata.bands.clear();
+    metadata.high_pass_zero.clear();
     metadata.coded_x.clear();
     metadata.coded_y.clear();
     macro_rules! reserve_metadata {
@@ -239,6 +242,7 @@ fn prepare_reusable_arena(
     reserve_metadata!(coefficient_offsets);
     reserve_metadata!(quantizers);
     reserve_metadata!(bands);
+    reserve_metadata!(high_pass_zero);
     reserve_metadata!(coded_x);
     reserve_metadata!(coded_y);
     reused

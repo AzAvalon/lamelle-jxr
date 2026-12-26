@@ -507,7 +507,7 @@ pub(super) fn dequantize_high_pass_into(
     column: usize,
 ) -> Result<(), ReconstructionError> {
     let quantizer = quantizer(macroblock.quantizers.high_pass, "high-pass")?;
-    let coded = macroblock.bands.has_high_pass();
+    let coded = macroblock.bands.has_high_pass() && !macroblock.high_pass_zero;
     let blocks = if coded {
         macroblock
             .high
@@ -571,7 +571,7 @@ pub(super) fn high_pass_blocks<'a>(
 ) -> Result<(i32, Option<&'a [i32; 256]>), ReconstructionError> {
     let quantizer = quantizer(macroblock.quantizers.high_pass, "high-pass")?;
     let multiplier = i32::from_ne_bytes(quantizer.step().to_ne_bytes());
-    let blocks = if macroblock.bands.has_high_pass() {
+    let blocks = if macroblock.bands.has_high_pass() && !macroblock.high_pass_zero {
         let blocks = macroblock.high.first_chunk::<256>().ok_or(
             ReconstructionError::InvalidPlaneGeometry("high-pass blocks"),
         )?;

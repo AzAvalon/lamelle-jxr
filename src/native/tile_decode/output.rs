@@ -15,6 +15,8 @@ pub(in crate::native::tile_decode) struct MacroblockRecord {
     pub(in crate::native::tile_decode) bands: BandPresence,
     pub(in crate::native::tile_decode) prediction: PredictionMode,
     pub(in crate::native::tile_decode) hp_prediction: PredictionMode,
+    /// Set by [`PlaneWriter::push`] where it stores no high-pass value.
+    pub(in crate::native::tile_decode) high_pass_zero: bool,
 }
 
 /// Coefficient geometry shared by every macroblock of one component plane.
@@ -61,7 +63,7 @@ impl<'a> PlaneWriter<'a> {
         &mut self,
         low: &[i32; 16],
         high: Option<&[i32; 256]>,
-        record: MacroblockRecord,
+        mut record: MacroblockRecord,
     ) -> Result<(), TileDecodeError> {
         let count = coefficients_per_macroblock(record.bands, self.block_count);
         let end = self
@@ -96,11 +98,12 @@ impl<'a> PlaneWriter<'a> {
                     // prediction resolved, which reconstruction reads in place.
                     predict_high_pass(blocks, record.hp_prediction)?;
                 } else {
-                    // Zeros predict zeros.
+                    // Zeros predict zeros, and are not stored: the record
+                    // says so.
                     for (block, &value) in blocks.iter_mut().zip(low) {
-                        *block = [0; 16];
                         block[0] = value;
                     }
+                    record.high_pass_zero = true;
                 }
             }
         }
@@ -427,6 +430,7 @@ fn append_tile(
         metadata.coefficient_offsets.push(coefficient_offset);
         metadata.quantizers.push(record.quantizers);
         metadata.bands.push(record.bands);
+        metadata.high_pass_zero.push(record.high_pass_zero);
         let x_mb = location
             .global_x
             .checked_add(

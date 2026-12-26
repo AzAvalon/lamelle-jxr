@@ -61,8 +61,10 @@ pub(crate) struct MacroblockView<'a> {
     /// Prediction-resolved DC and low-pass coefficients.
     pub(crate) low: [i32; 16],
     /// Prediction-resolved high-pass coefficients, 16 a block, element 0 of
-    /// each not read; empty without a high-pass band.
+    /// each not read; empty without a high-pass band, or where `high_pass_zero`
+    /// says that all are zero.
     pub(crate) high: &'a [i32],
+    pub(crate) high_pass_zero: bool,
     pub(crate) quantizers: crate::types::QuantizerSet,
     pub(crate) bands: crate::types::BandPresence,
 }

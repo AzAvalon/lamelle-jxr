@@ -506,6 +506,11 @@ impl MacroblockSource for BandPlane<'_> {
             .quantizers
             .get(index)
             .ok_or(UNFILLED_ARENA)?;
+        let high_pass_zero = *arena
+            .macroblocks
+            .high_pass_zero
+            .get(index)
+            .ok_or(UNFILLED_ARENA)?;
         let mut low = [0; 16];
         let mut high: &[i32] = &[];
         match bands {
@@ -529,11 +534,16 @@ impl MacroblockSource for BandPlane<'_> {
                 for (low, block) in low.iter_mut().zip(high.as_chunks::<16>().0) {
                     *low = block[0];
                 }
+                // The rest of each block is not written.
+                if high_pass_zero {
+                    high = &[];
+                }
             }
         }
         Ok(crate::native::reconstruct::MacroblockView {
             low,
             high,
+            high_pass_zero,
             quantizers,
             bands,
         })
