@@ -16,7 +16,7 @@ libraries that lamelle-jxr is compared with out of the decoder's dependencies. I
 | Id | What |
 |---|---|
 | `lamelle-jxr` | this repository, with the vector kernels chosen at run time, AVX2 at best (`LAMELLE_JXR_SIMD=avx2`) |
-| `lamelle-jxr@avx512` | the same with the AVX-512 kernels (feature `avx512`), on a processor that has them; only when `--decoders` names it |
+| `lamelle-jxr@avx512` | the same with the AVX-512 kernels (feature `avx512`); on a processor without AVX-512 it measures AVX2. Only when `--decoders` names it |
 | `lamelle-jxr@scalar` | the same, capped at the scalar code (`LAMELLE_JXR_SIMD=scalar`) |
 | `jxr` | jxr 0.5.3, the crates lamelle-jxr derives from, with its rayon pool on one thread (the reference of the pixels) |
 | `petunia-jpeg-xr` | petunia-jpeg-xr (MPL-2.0; a dependency of this crate only) |
