@@ -63,9 +63,6 @@ impl MacroblockSlot {
     };
 }
 
-/// High-pass coefficients of a component macroblock that has none.
-const NO_HIGH_PASS: [i32; 256] = [0; 256];
-
 /// The reader of one image plane of a tile: the primary plane, or an
 /// integrated alpha plane, with its own adaptive state.
 pub(super) struct PlaneReader<'a> {
@@ -84,6 +81,10 @@ pub(super) struct PlaneReader<'a> {
     /// The high-pass coefficients of each component of each slot's
     /// macroblock; empty when the plane has no high-pass band.
     high: Vec<[i32; 256]>,
+    /// For each of `high`, bit `n` set where the `n`th block in coded order
+    /// may hold a non-zero coefficient: the others are zero, so a macroblock
+    /// without a coded block is neither cleared nor copied.
+    dirty: Vec<u16>,
     /// The reconstruction steps of each component for the indices of the
     /// last macroblock stored.
     steps: (
@@ -99,6 +100,7 @@ pub(super) struct ReaderStorage {
     history: Vec<Vec<PredictionRecord>>,
     slots: Vec<MacroblockSlot>,
     high: Vec<[i32; 256]>,
+    dirty: Vec<u16>,
     high_pass_pattern: Option<CbphpState>,
 }
 
@@ -118,6 +120,7 @@ impl ReaderPool {
             sum.saturating_add(history)
                 .saturating_add(storage.slots.capacity() * size_of::<MacroblockSlot>())
                 .saturating_add(storage.high.capacity() * size_of::<[i32; 256]>())
+                .saturating_add(storage.dirty.capacity() * size_of::<u16>())
         })
     }
 
@@ -132,6 +135,7 @@ impl ReaderPool {
             history: reader.history,
             slots: reader.slots,
             high: reader.high,
+            dirty: reader.dirty,
             high_pass_pattern: Some(reader.high_pass_pattern),
         });
     }
@@ -164,16 +168,19 @@ impl<'a> PlaneReader<'a> {
             mut history,
             slots: mut slot_storage,
             mut high,
+            mut dirty,
             high_pass_pattern,
         } = storage;
         let syntax = ComponentSyntax::new(colour)?;
         let components = syntax.components();
         high.clear();
+        dirty.clear();
         if bands.has_high_pass() {
             let count = slots
                 .checked_mul(components)
                 .ok_or(TileDecodeError::ArithmeticOverflow("high-pass row size"))?;
             high.resize(count, [0; 256]);
+            dirty.resize(count, 0);
         }
         let high_pass_pattern = match high_pass_pattern {
             Some(mut pattern) => {
@@ -200,6 +207,7 @@ impl<'a> PlaneReader<'a> {
             history,
             slots: slot_storage,
             high,
+            dirty,
             steps: (
                 None,
                 [crate::types::QuantizerSet {
@@ -501,15 +509,32 @@ impl<'a> PlaneReader<'a> {
             .high
             .get_mut(start..start + components)
             .ok_or(TileDecodeError::InvalidPlan("high-pass slot"))?;
+        let dirty = self
+            .dirty
+            .get_mut(start..start + components)
+            .ok_or(TileDecodeError::InvalidPlan("high-pass slot"))?;
         let mut lap_mean = [0_i32; 2];
-        for (component, coefficients) in high.iter_mut().enumerate() {
+        for (component, (coefficients, dirty)) in high.iter_mut().zip(dirty).enumerate() {
             let class = usize::from(component != 0);
-            let mut coded = patterns[component];
+            let coded = patterns[component];
+            let order = coded_block_order(syntax.geometry(component));
+            // Blocks to visit: those to decode or clear, and all of them
+            // where what follows a block may change it.
+            let refined =
+                matches!(payload, HighpassPayload::Combined { .. }) && model_bits[class] != 0;
+            let mut visit = u32::from(coded | *dirty);
+            if refined {
+                visit = u32::from(u16::MAX);
+            }
+            visit &= (1 << order.len()) - 1;
+            *dirty = if refined { u16::MAX } else { coded };
             let blocks = coefficients.as_chunks_mut::<16>().0;
-            for &block in coded_block_order(syntax.geometry(component)) {
-                let block = &mut blocks[block];
+            while visit != 0 {
+                let nth = visit.trailing_zeros() as usize;
+                visit &= visit - 1;
+                let block = &mut blocks[order[nth] & 15];
                 *block = [0; 16];
-                if coded & 1 != 0 {
+                if coded & (1 << nth) != 0 {
                     lap_mean[class] += i32::from(decode_hp_block(
                         reader,
                         ComponentClass::of(component),
@@ -519,7 +544,6 @@ impl<'a> PlaneReader<'a> {
                         block,
                     )?);
                 }
-                coded >>= 1;
                 match payload {
                     HighpassPayload::VlcOnly => {}
                     HighpassPayload::Combined {
@@ -552,7 +576,10 @@ impl<'a> PlaneReader<'a> {
         flexbits: &mut PacketBitReader<'_>,
         trim_flexbits: u8,
     ) -> Result<(), TileDecodeError> {
-        for (coefficients, order, model_bits) in self.slot_high_pass(slot)? {
+        for (coefficients, dirty, order, model_bits) in self.slot_high_pass(slot)? {
+            if model_bits != 0 {
+                *dirty = u16::MAX;
+            }
             refine_blocks(flexbits, coefficients, order, model_bits, trim_flexbits)?;
         }
         Ok(())
@@ -561,7 +588,11 @@ impl<'a> PlaneReader<'a> {
     /// Completes the high-pass blocks of the macroblock in `slot`, read
     /// without their flexbits, with none.
     pub(super) fn scale_high_pass(&mut self, slot: usize) -> Result<(), TileDecodeError> {
-        for (coefficients, order, model_bits) in self.slot_high_pass(slot)? {
+        for (coefficients, _, order, model_bits) in self.slot_high_pass(slot)? {
+            // Without model bits, nothing to shift.
+            if model_bits == 0 {
+                continue;
+            }
             let blocks = coefficients.as_chunks_mut::<16>().0;
             for &block in order {
                 scale_block(&mut blocks[block], model_bits)?;
@@ -576,8 +607,10 @@ impl<'a> PlaneReader<'a> {
     fn slot_high_pass(
         &mut self,
         slot: usize,
-    ) -> Result<impl Iterator<Item = (&mut [i32; 256], &'static [usize], u8)>, TileDecodeError>
-    {
+    ) -> Result<
+        impl Iterator<Item = (&mut [i32; 256], &mut u16, &'static [usize], u8)>,
+        TileDecodeError,
+    > {
         let syntax = self.syntax;
         let components = syntax.components();
         let model_bits = self.slots[slot].hp_model_bits;
@@ -586,16 +619,20 @@ impl<'a> PlaneReader<'a> {
             .high
             .get_mut(start..start + components)
             .ok_or(TileDecodeError::InvalidPlan("high-pass slot"))?;
-        Ok(high
-            .iter_mut()
-            .enumerate()
-            .map(move |(component, coefficients)| {
+        let dirty = self
+            .dirty
+            .get_mut(start..start + components)
+            .ok_or(TileDecodeError::InvalidPlan("high-pass slot"))?;
+        Ok(high.iter_mut().zip(dirty).enumerate().map(
+            move |(component, (coefficients, dirty))| {
                 (
                     coefficients,
+                    dirty,
                     coded_block_order(syntax.geometry(component)),
                     model_bits[usize::from(component != 0)],
                 )
-            }))
+            },
+        ))
     }
 
     /// Stores the macroblock at `position` of a two-row history, whose
@@ -634,11 +671,13 @@ impl<'a> PlaneReader<'a> {
                 .copied()
                 .ok_or(TileDecodeError::InvalidPlan("quantizer component index"))
         };
-        let high = self.high.get(slot * components..);
+        let start = slot * components;
         for (component, writer) in output.iter_mut().enumerate() {
-            let high = high
-                .and_then(|high| high.get(component))
-                .unwrap_or(&NO_HIGH_PASS);
+            // None where every high-pass coefficient is zero.
+            let high = self
+                .high
+                .get(start + component)
+                .filter(|_| self.dirty.get(start + component) != Some(&0));
             writer.push(
                 &self.history[component][index].dc_low_pass,
                 high,
