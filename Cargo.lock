@@ -91,14 +91,14 @@ dependencies = [
 
 [[package]]
 name = "lamelle-jxr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jxr",
 ]
 
 [[package]]
 name = "lamelle-jxr-bench"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jxr",
  "lamelle-jxr",
