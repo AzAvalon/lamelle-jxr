@@ -60,7 +60,7 @@ impl<'a> PlaneWriter<'a> {
     pub(in crate::native::tile_decode) fn push(
         &mut self,
         low: &[i32; 16],
-        high: &[i32; 256],
+        high: Option<&[i32; 256]>,
         record: MacroblockRecord,
     ) -> Result<(), TileDecodeError> {
         let count = coefficients_per_macroblock(record.bands, self.block_count);
@@ -85,15 +85,23 @@ impl<'a> PlaneWriter<'a> {
                 // MVP target) calls `memcpy` for one whose size is known
                 // only when it runs.
                 let blocks = target.as_chunks_mut::<16>().0;
-                for ((block, source), &value) in
-                    blocks.iter_mut().zip(high.as_chunks::<16>().0).zip(low)
-                {
-                    *block = *source;
-                    block[0] = value;
+                if let Some(high) = high {
+                    for ((block, source), &value) in
+                        blocks.iter_mut().zip(high.as_chunks::<16>().0).zip(low)
+                    {
+                        *block = *source;
+                        block[0] = value;
+                    }
+                    // The arena holds the high-pass coefficients with their
+                    // prediction resolved, which reconstruction reads in place.
+                    predict_high_pass(blocks, record.hp_prediction)?;
+                } else {
+                    // Zeros predict zeros.
+                    for (block, &value) in blocks.iter_mut().zip(low) {
+                        *block = [0; 16];
+                        block[0] = value;
+                    }
                 }
-                // The arena holds the high-pass coefficients with their
-                // prediction resolved, which reconstruction reads in place.
-                predict_high_pass(blocks, record.hp_prediction)?;
             }
         }
         self.written = end;
