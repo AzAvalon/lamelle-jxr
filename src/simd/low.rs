@@ -1,6 +1,7 @@
 //! The first transform of 16 macroblocks of 16 blocks at once: their DC and low-pass
 //! coefficients dequantized and inverse transformed, one lane a macroblock.
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use super::isa::Isa;
 
 /// Exclusive magnitude bound of the transform's inputs, `BlockKernel::BOUND` of the inverse
@@ -37,17 +38,13 @@ pub(crate) fn inverse_low(
         }
         let steps = [dc_step, low_pass_step];
         match Isa::current() {
-            Isa::Avx512 => {
-                if super::vector::Avx512::detect().is_some() {
-                    // SAFETY: the processor has AVX-512 F, BW and VL (`Avx512::detect`).
-                    return unsafe { x86::avx512(low, steps, &limits, double) };
-                }
+            Isa::Avx512 if super::vector::Avx512::detect().is_some() => {
+                // SAFETY: the processor has AVX-512 F, BW and VL (`Avx512::detect`).
+                return unsafe { x86::avx512(low, steps, &limits, double) };
             }
-            Isa::Avx2 => {
-                if super::vector::Avx2::detect().is_some() {
-                    // SAFETY: the processor has AVX2 (`Avx2::detect`).
-                    return unsafe { x86::avx2(low, steps, &limits, double) };
-                }
+            Isa::Avx2 if super::vector::Avx2::detect().is_some() => {
+                // SAFETY: the processor has AVX2 (`Avx2::detect`).
+                return unsafe { x86::avx2(low, steps, &limits, double) };
             }
             _ => {}
         }
@@ -96,8 +93,7 @@ mod x86 {
         }));
         let [dc_step, low_pass_step] = steps.map(load);
         let [dc_limit, low_pass_limit] = [load(&limits[0]), load(&limits[1])];
-        let mut beyond =
-            _mm512_cmpgt_epu32_mask(_mm512_abs_epi32(elements[0]), dc_limit);
+        let mut beyond = _mm512_cmpgt_epu32_mask(_mm512_abs_epi32(elements[0]), dc_limit);
         for &element in &elements[1..] {
             beyond |= _mm512_cmpgt_epu32_mask(_mm512_abs_epi32(element), low_pass_limit);
         }
@@ -131,16 +127,12 @@ mod x86 {
         };
         // Eight macroblocks a half; nothing is stored until both are within their limits.
         let mut halves = [[V8(_mm256_setzero_si256()); 16]; 2];
-        for (half, (values, macroblocks)) in halves
-            .iter_mut()
-            .zip(low.as_chunks::<8>().0)
-            .enumerate()
+        for (half, (values, macroblocks)) in
+            halves.iter_mut().zip(low.as_chunks::<8>().0).enumerate()
         {
             let [dc_step, low_pass_step] = steps.map(|step| load(&step[8 * half..]));
-            let [dc_limit, low_pass_limit] = [
-                load(&limits[0][8 * half..]),
-                load(&limits[1][8 * half..]),
-            ];
+            let [dc_limit, low_pass_limit] =
+                [load(&limits[0][8 * half..]), load(&limits[1][8 * half..])];
             // Set where a magnitude is beyond its limit.
             let mut beyond = _mm256_setzero_si256();
             for (r, values) in values.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -157,10 +149,7 @@ mod x86 {
                         (low_pass_step, low_pass_limit)
                     };
                     let magnitude = _mm256_abs_epi32(lanes);
-                    let over = _mm256_xor_si256(
-                        _mm256_max_epu32(magnitude, limit),
-                        limit,
-                    );
+                    let over = _mm256_xor_si256(_mm256_max_epu32(magnitude, limit), limit);
                     beyond = _mm256_or_si256(beyond, over);
                     values[c] = V8(_mm256_mullo_epi32(lanes, step));
                 }
