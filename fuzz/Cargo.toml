@@ -14,7 +14,7 @@ cargo-fuzz = true
 members = ["."]
 
 [dependencies]
-lamelle-jxr = { path = "..", features = ["fuzzing"] }
+lamelle-jxr = { path = "..", features = ["avx512", "fuzzing"] }
 libfuzzer-sys = "0.4"
 # the differential target only: jxr 0.5.3, which lamelle-jxr derives from
 jxr = { version = "0.5", default-features = false }

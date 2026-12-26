@@ -43,7 +43,7 @@ pub(crate) fn yuv_rgb8(
     ) -> (usize, u32) {
         x86::avx2(planes, out, reverse, scale)
     }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(feature = "avx512", any(target_arch = "x86", target_arch = "x86_64")))]
     #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi")]
     fn avx512(
         _token: super::vector::Avx512,
@@ -55,7 +55,7 @@ pub(crate) fn yuv_rgb8(
         x86::avx512(planes, out, reverse, scale)
     }
     match Isa::current() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(all(feature = "avx512", any(target_arch = "x86", target_arch = "x86_64")))]
         Isa::Avx512 => {
             let token = super::vector::Avx512::detect()?;
             // SAFETY: the processor has AVX-512 (`Avx512::detect`).
@@ -83,6 +83,7 @@ mod x86 {
 
     use super::Scale8;
 
+    #[cfg(feature = "avx512")]
     /// AVX-512, 16 pixels a step, the last one masked: every pixel; called from a function
     /// with AVX-512 F, BW, VL and VBMI enabled only.
     #[inline(always)]

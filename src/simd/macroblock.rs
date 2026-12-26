@@ -13,7 +13,7 @@ const BOUND: u32 = InverseTransform::BOUND;
 /// AVX-512. Elsewhere the callers keep to the passes over sample rows, which have their own.
 pub(crate) fn transforms_macroblocks() -> bool {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    return matches!(Isa::current(), Isa::Avx2 | Isa::Avx512);
+    return Isa::current() >= Isa::Avx2;
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     false
 }
@@ -44,6 +44,7 @@ pub(crate) fn inverse_macroblock(
         // A coefficient of at most this magnitude scales to at most the bound.
         let limit = BOUND / multiplier.cast_unsigned();
         match Isa::current() {
+            #[cfg(feature = "avx512")]
             Isa::Avx512 if let Some(token) = super::vector::Avx512::detect() => {
                 // SAFETY: the processor has AVX-512 (`Avx512::detect`).
                 return unsafe {
@@ -71,7 +72,9 @@ mod x86 {
 
     use super::BOUND;
     use crate::native::reconstruct::lanes::inverse_core_transform_lanes;
-    use crate::simd::vector::{Avx512, V8, V16, transpose_lanes, transpose_within};
+    #[cfg(feature = "avx512")]
+    use crate::simd::vector::{Avx512, V16, transpose_lanes, transpose_within};
+    use crate::simd::vector::{V8, transpose8_within};
 
     /// Whether every magnitude whose OR (less one for a negative value) is `bits`
     /// is at most `limit`.
@@ -79,6 +82,7 @@ mod x86 {
         bits < limit
     }
 
+    #[cfg(feature = "avx512")]
     #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
     pub(super) fn avx512(
         token: Avx512,
@@ -253,6 +257,4 @@ mod x86 {
         }
         true
     }
-
-    use crate::simd::vector::transpose8_within;
 }

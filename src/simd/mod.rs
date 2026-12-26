@@ -3,7 +3,8 @@
 //!
 //! The transform and overlap kernels of jxr 0.5.3 were written over `fearless_simd`; here they
 //! are the same lifting steps (`crate::native::reconstruct::lanes`) on `core::arch` vectors:
-//! SSE2 and NEON (four blocks a vector), AVX2 (eight), AVX-512 (sixteen), WebAssembly `simd128` (four).
+//! SSE2 and NEON (four blocks a vector), AVX2 (eight), AVX-512 (sixteen, feature `avx512`),
+//! WebAssembly `simd128` (four).
 // On a target without vector kernels the dispatch always picks the scalar code.
 #![cfg_attr(
     not(any(
