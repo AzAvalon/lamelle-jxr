@@ -55,6 +55,14 @@ Results go to `--out`: `cells.tsv` (one line per measured cell), `results.md` (t
 and the metrics `ms_per_tile`, `mpx_per_s`, `x_vs_jxr` and `rss_peak_mib`) and `results.jsonl`.
 The times are per file; `mpx_per_s` counts the pixels of the picture each scale gives.
 
+## The site
+
+The history page and the page of one commit (`pages/`) show the runs that `ci/pages.py` stores.
+Each run keeps what its runners recorded (processor, compiler and flags, rounds and passes) and
+the versions of the other decoders from `Cargo.lock`. The pages show these in their section
+"Measurement setup", and "not recorded" for a run without them. Both open on x86-64; the address
+of a page keeps its filters.
+
 ## Pull requests
 
 A pull request carrying the label `bench` runs `make bench-self` (and `make bench-self-wasm`)
