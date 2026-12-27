@@ -62,7 +62,7 @@ pub trait Unjxr {
 pub fn decoder(id: &str) -> Result<Box<dyn Unjxr>, Error> {
     Ok(match lib(id) {
         "lamelle-jxr" => Box::new(Lamelle::default()),
-        "jxr" => Box::new(Jxr),
+        "jxr" => Box::new(Jxr::default()),
         "petunia-jpeg-xr" => Box::new(Petunia),
         "openreadout-jpegxr" => Box::new(Openreadout),
         _ => return Err(format!("unknown JPEG XR decoder {id}").into()),
@@ -139,8 +139,11 @@ impl Unjxr for Lamelle {
     }
 }
 
-/// jxr 0.5.3; its rayon pool is held to one thread by `RAYON_NUM_THREADS=1` (the runs set it).
-pub struct Jxr;
+/// jxr 0.6; its rayon pool is held to one thread by `RAYON_NUM_THREADS=1` (the runs set it).
+#[derive(Default)]
+pub struct Jxr {
+    wide: Vec<u16>,
+}
 
 impl Unjxr for Jxr {
     fn decode(&mut self, src: &[u8], scale: Scale, out: &mut Vec<u8>) -> Result<(), Error> {
@@ -164,14 +167,28 @@ impl Unjxr for Jxr {
                 Scale::Sixteenth => jxr::DecodeScale::Sixteenth,
             });
         let view = jxr::JxrView::parse(src).map_err(|error| error.to_string())?;
-        let image = view
-            .decoder()
-            .decode(&request)
-            .map_err(|error| error.to_string())?;
-        match image.samples {
-            jxr::DecodedSamples::U8(samples) => *out = samples,
-            jxr::DecodedSamples::U16(samples) => le16(&samples, out),
-            _ => return Err("jxr: unexpected sample type".into()),
+        // into a reused buffer, as lamelle-jxr is timed
+        let factor = match scale {
+            Scale::Full => 1,
+            Scale::Quarter => 4,
+            Scale::Sixteenth => 16,
+        };
+        let channels = if header.channels == 1 { 1 } else { 3 };
+        let count = header.width.div_ceil(factor) as usize
+            * header.height.div_ceil(factor) as usize
+            * channels;
+        let mut decoder = view.decoder();
+        if wide {
+            self.wide.resize(count, 0);
+            decoder
+                .decode_into(&request, &mut self.wide)
+                .map_err(|error| error.to_string())?;
+            le16(&self.wide, out);
+        } else {
+            out.resize(count, 0);
+            decoder
+                .decode_into(&request, out.as_mut_slice())
+                .map_err(|error| error.to_string())?;
         }
         Ok(())
     }

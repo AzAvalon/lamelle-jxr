@@ -39,6 +39,9 @@ ROOT = PAGES.parent.parent
 DECODERS = ("jxr", "petunia-jpeg-xr", "openreadout-jpegxr")
 # the C library a -sys package builds from the sources it carries
 BUNDLED = {}
+# the crate of the benchmark: its own dependency is the version compared with, when the lock file
+# holds several (the tests' reference of a decoder may be an older one)
+BENCH = "lamelle-jxr-bench"
 
 
 def latest_attempts(root: Path) -> dict[str, Path]:
@@ -70,14 +73,18 @@ def merge_run(root: Path, commit: dict, run: dict) -> dict:
 
 
 def versions(lock: Path) -> dict[str, str]:
-    """Name -> version of the decoders compared with, from the lock file the run was built with
-    (`--locked`); empty without one."""
+    """Name -> version of the decoders compared with, those the benchmark depends on, from the lock
+    file the run was built with (`--locked`); empty without one."""
     if not lock.is_file():
         return {}
-    found: dict[str, list[str]] = {}
+    found: dict[str, str] = {}
+    pinned: dict[str, str] = {}
     for p in tomllib.loads(lock.read_text(encoding="utf-8")).get("package", []):
-        found.setdefault(p["name"], []).append(p["version"])
-    out = {name: ", ".join(found[name]) for name in DECODERS if name in found}
+        found[p["name"]] = p["version"]
+        if p["name"] == BENCH:
+            # "name", or "name version" when the lock file holds several of that name
+            pinned = dict(d.split()[:2] for d in p.get("dependencies", []) if " " in d)
+    out = {name: pinned.get(name, found[name]) for name in DECODERS if name in found}
     for (name, version), (library, bundled) in BUNDLED.items():
         if out.get(name) == version:
             out[library] = bundled
