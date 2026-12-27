@@ -173,7 +173,8 @@ check-corpus:
 
 ## The benchmark (bench/README.md): lamelle-jxr, jxr, petunia-jpeg-xr, openreadout-jpegxr (and
 ## jxrlib with JXRLIB_DIR) on each corpus of BENCH_CORPORA, at full size, 1/4 and 1/16, on core
-## BENCH_CPU; pixels checked against jxr first. Results (cells.tsv, results.md, and summary.json
+## BENCH_CPU; pixels checked against jxr first. lamelle-jxr runs AVX2 at best, and AVX-512 has a row
+## of its own where the processor has it. Results (cells.tsv, results.md, and summary.json
 ## for the site) in BENCH_OUT.
 bench:
 	cargo build --release --locked -p lamelle-jxr-bench
@@ -242,8 +243,6 @@ BENCH_SELF_OUT ?= $(CURDIR)/target/bench-self
 BENCH_SELF_ROUNDS ?= 3
 BENCH_SELF_REPS ?= 3
 BENCH_SELF_CORPORA ?= zeiss-small syn-rgb24 syn-gray16
-# the level of the rows `simd` on x86-64 (avx512: on a processor that has it); no cap elsewhere
-BENCH_SELF_SIMD ?= avx2
 SELF_RUN = taskset -c $(BENCH_CPU) target/release/lamelle-jxr-bench run --decoders none --rounds $(BENCH_SELF_ROUNDS) \
 	--reps $(BENCH_SELF_REPS) $(foreach c,$(BENCH_SELF_CORPORA),--corpus $(c)=$(CORPUS_DIR)/$(c))
 # BASE checked out in BENCH_SELF_OUT/base-src (a worktree, removed once built)
@@ -251,16 +250,19 @@ SELF_BASE_SRC = rm -rf $(BENCH_SELF_OUT) && mkdir -p $(BENCH_SELF_OUT)/bin && gi
 	&& git worktree add --detach $(BENCH_SELF_OUT)/base-src $(BASE)
 SELF_REPORT = python3 -I bench/ci/ab.py $(BENCH_SELF_OUT) > $(BENCH_SELF_OUT)/ab.md; cat $(BENCH_SELF_OUT)/ab.md
 
-## self: the SIMD and the scalar kernels of this tree against BASE, on core BENCH_CPU, BENCH_SELF_CORPORA.
+## self: the SIMD and the scalar kernels of this tree against BASE (`simd` is AVX2 on x86-64; where
+## both builds have AVX-512 kernels for this processor, also `avx512`), on core BENCH_CPU, BENCH_SELF_CORPORA.
 ## Results and ab.md in BENCH_SELF_OUT.
 bench-self:
 	$(SELF_BASE_SRC)
 	cd $(BENCH_SELF_OUT)/base-src && CARGO_TARGET_DIR=$(BENCH_SELF_OUT)/base-target cargo build --release --locked -p lamelle-jxr-bench
 	git worktree remove --force $(BENCH_SELF_OUT)/base-src
 	cargo build --release --locked -p lamelle-jxr-bench
-	args=(); \
-	for k in simd scalar; do \
-		if [ $$k = scalar ]; then env="LAMELLE_JXR_SIMD=scalar"; else env="LAMELLE_JXR_SIMD=$(BENCH_SELF_SIMD)"; fi; \
+	args=(); kernels="simd scalar"; \
+	levels=$$(for t in target $(BENCH_SELF_OUT)/base-target; do env -u LAMELLE_JXR_SIMD $$t/release/lamelle-jxr-bench level 2>/dev/null || true; done | xargs); \
+	if [ "$$levels" = "avx512 avx512" ]; then kernels="simd avx512 scalar"; fi; \
+	for k in $$kernels; do \
+		env="LAMELLE_JXR_SIMD=$${k/simd/avx2}"; \
 		for p in base: pr: pr:.2 base:.2; do \
 			side=$${p%%:*}; id="lamelle-jxr@$$side-$$k$${p#*:}"; bin=$(BENCH_SELF_OUT)/base-target/release/lamelle-jxr-bench; \
 			[ $$side = pr ] && bin=$(CURDIR)/target/release/lamelle-jxr-bench; \

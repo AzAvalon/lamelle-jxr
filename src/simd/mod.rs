@@ -27,6 +27,7 @@ mod pack;
 mod vector;
 
 pub(crate) use color::{Scale8, yuv_rgb8};
+pub(crate) use isa::Isa;
 #[cfg(feature = "fuzzing")]
 pub(crate) use isa::{available as available_isas, with as with_isa};
 pub(crate) use lanes::filter_band;

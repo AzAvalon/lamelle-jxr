@@ -6,9 +6,11 @@
 //!                         [--flags <text>] --out <dir>
 //!   lamelle-jxr-bench time --decoder <id> --dir <dir> --scale <s> --reps <n>   (one measurement, a child)
 //!   lamelle-jxr-bench external <id> -reps <n> [-scale <s>] <files> | -fnv [-scale <s>] <files>
+//!   lamelle-jxr-bench level      (the instruction set lamelle-jxr uses here)
 //!
 //! Every file of a corpus is in memory. A measurement is a child process, with
-//! `RAYON_NUM_THREADS=1` (jxr's pool on one thread): two warm-up passes, then `reps` timed passes,
+//! `RAYON_NUM_THREADS=1` (jxr's pool on one thread): one untimed decode of each
+//! file, two warm-up passes, then `reps` timed passes,
 //! the median kept, and the child's peak memory. The parent runs `rounds` rounds, each decoder once
 //! per round, the order rotating, and keeps the median of the rounds.
 //!
@@ -65,8 +67,8 @@ fn scale_of(args: &[String]) -> Result<Scale, Error> {
     Scale::named(&name).ok_or_else(|| format!("--scale {name}").into())
 }
 
-/// Two warm-up passes, then `reps` timed passes over the files `decoder` decodes (the others are
-/// counted out): the median and the least pass in ms, and the number of files decoded.
+/// One untimed decode of each file, two warm-up passes, then `reps` timed passes over the files
+/// `decoder` decodes (the others are counted out): the median and the least pass in ms, and the number of files decoded.
 fn timed(
     decoder: &mut dyn Unjxr,
     all: &[Vec<u8>],
@@ -101,7 +103,11 @@ fn time(args: &[String]) -> Result<(), Error> {
     let scale = scale_of(args)?;
     let all = read(&files(&dir)?)?;
     let (median, min, count) = timed(decoder(&id)?.as_mut(), &all, scale, reps)?;
-    println!("{median} {min} {} {count}", peak_mib().unwrap_or(f64::NAN));
+    println!(
+        "{median} {min} {} {count} {}",
+        peak_mib().unwrap_or(f64::NAN),
+        level_of(&id)
+    );
     Ok(())
 }
 
@@ -150,7 +156,17 @@ fn external(args: &[String]) -> Result<(), Error> {
     let (median, _, count) = timed(decoder.as_mut(), &all, scale, reps.ok_or(USAGE)?)?;
     println!("median_ms={median}");
     println!("files={count}");
+    println!("level={}", level_of(id));
     Ok(())
+}
+
+/// The instruction set of a decoder in this process: lamelle-jxr says it, the others do not.
+fn level_of(id: &str) -> &'static str {
+    if id.contains("lamelle") {
+        lamelle_jxr::simd_level()
+    } else {
+        "-"
+    }
 }
 
 fn main() -> ExitCode {
@@ -158,9 +174,13 @@ fn main() -> ExitCode {
     let result = match args.get(1).map(String::as_str) {
         Some("time") => time(&args).map(|()| true),
         Some("external") => external(&args).map(|()| true),
+        Some("level") => {
+            println!("{}", lamelle_jxr::simd_level());
+            Ok(true)
+        }
         #[cfg(not(target_family = "wasm"))]
         Some("run") => native::run(&args),
-        _ => Err("usage: lamelle-jxr-bench run|time|external (see the source)".into()),
+        _ => Err("usage: lamelle-jxr-bench run|time|external|level (see the source)".into()),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -251,14 +271,23 @@ mod native {
         let externals = pairs(args, "--external")?;
         let flags = arg(args, "--flags").unwrap_or_default();
         let wanted = arg(args, "--decoders");
+        let has_avx512 = lamelle_jxr::simd_level() == "avx512";
+        if !has_avx512
+            && wanted
+                .as_deref()
+                .is_some_and(|it| it.split(',').any(|want| want == AVX512))
+        {
+            eprintln!("{AVX512}: skipped, lamelle-jxr does not use AVX-512 on this processor");
+        }
         let own: Vec<(&str, Option<&str>)> = DECODERS
             .iter()
             .copied()
             .filter(|(id, _)| {
                 wanted
                     .as_deref()
-                    .map_or(*id != AVX512, |it| it.split(',').any(|want| want == *id))
+                    .is_none_or(|it| it.split(',').any(|want| want == *id))
             })
+            .filter(|(id, _)| *id != AVX512 || has_avx512)
             .collect();
         // the scenario of the rows names the scale and the processor family
         let platform = arg(args, "--scenario").unwrap_or_else(|| std::env::consts::ARCH.into());
@@ -268,6 +297,7 @@ mod native {
         let mut cells =
             String::from("corpus\tfiles\tdecoder\tscale\tmedian_ms\tmin_ms\tpeak_mib\tparity\n");
         let mut rows = Vec::new();
+        let cpu = cpu_model().replace('"', "");
         let mut table = format!(
             "# JPEG XR, {}\n\n{flags}\n\n| corpus | scale | decoder | ms | × jxr | parity |\n|---|---|---|---|---|---|\n",
             cpu_model()
@@ -315,6 +345,8 @@ mod native {
                     parities.push(parity);
                 }
                 let mut times = vec![Vec::new(); ids.len()];
+                // the instruction set each decoder says it used
+                let mut levels = vec!["-".to_string(); ids.len()];
                 let mut peaks = vec![0.0_f64; ids.len()];
                 let mut mins = vec![f64::INFINITY; ids.len()];
                 for round in 0..rounds {
@@ -344,6 +376,9 @@ mod native {
                             }
                             Some(command) => external_time(command, &list, &reps, scale)?,
                         };
+                        if let Some(level) = line.split_whitespace().nth(4) {
+                            levels[at] = level.into();
+                        }
                         let mut values = line
                             .split_whitespace()
                             .map(|it| it.parse::<f64>().unwrap_or(f64::NAN));
@@ -375,6 +410,8 @@ mod native {
                     rows.push(row(&Row {
                         id,
                         command: command.is_some(),
+                        cpu: &cpu,
+                        level: &levels[at],
                         corpus: name,
                         scenario: &format!("{} {platform}", scale.fraction()),
                         files: data.len(),
@@ -429,6 +466,8 @@ mod native {
     /// A cell of the run, for one decoder.
     struct Row<'a> {
         id: &'a str,
+        cpu: &'a str,
+        level: &'a str,
         command: bool,
         corpus: &'a str,
         scenario: &'a str,
@@ -459,8 +498,8 @@ mod native {
             None => "plain",
         };
         let head = format!(
-            r#""lib":"{lib}","decoder":"{}","slide":"{}","scenario":"{}","storage":"mem","variant":"{variant}","threads":1,"pass":"warm""#,
-            cell.id, cell.corpus, cell.scenario
+            r#""lib":"{lib}","decoder":"{}","slide":"{}","scenario":"{}","storage":"mem","variant":"{variant}","cpu":"{}","level":"{}","threads":1,"pass":"warm""#,
+            cell.id, cell.corpus, cell.scenario, cell.cpu, cell.level
         );
         let check = cell.pixels.replace('"', "");
         if !cell.per_file.is_finite() {
@@ -531,7 +570,12 @@ mod native {
             .find_map(|it| it.strip_prefix("files="))
             .and_then(|it| it.trim().parse().ok())
             .unwrap_or(files.len());
-        Ok(format!("{ms} {ms} NaN {count}"))
+        // `level=<level>`: the instruction set, if the command says it
+        let level = text
+            .lines()
+            .find_map(|it| it.strip_prefix("level="))
+            .map_or("-", str::trim);
+        Ok(format!("{ms} {ms} NaN {count} {level}"))
     }
 
     fn scale_arg(scale: Scale) -> &'static str {
