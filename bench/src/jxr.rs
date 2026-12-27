@@ -3,7 +3,7 @@
 
 use crate::Error;
 
-/// Runs only where `--decoders` names it: AVX-512, on a processor that has it.
+/// Runs only where lamelle-jxr itself has its AVX-512 kernels.
 pub const AVX512: &str = "lamelle-jxr@avx512";
 
 /// The decoders of a run: id, the `LAMELLE_JXR_SIMD` cap of the child (`avx2`: none but on x86).

@@ -16,7 +16,7 @@ libraries that lamelle-jxr is compared with out of the decoder's dependencies. I
 | Id | What |
 |---|---|
 | `lamelle-jxr` | this repository, with the vector kernels chosen at run time, AVX2 at best (`LAMELLE_JXR_SIMD=avx2`) |
-| `lamelle-jxr@avx512` | the same with the AVX-512 kernels (feature `avx512`); on a processor without AVX-512 it measures AVX2. Only when `--decoders` names it |
+| `lamelle-jxr@avx512` | the same with the AVX-512 kernels (feature `avx512`); in every run on a processor that lamelle-jxr uses them on; on another, a run that names it says that it is skipped |
 | `lamelle-jxr@scalar` | the same, capped at the scalar code (`LAMELLE_JXR_SIMD=scalar`) |
 | `jxr` | jxr 0.5.3, the crates lamelle-jxr derives from, with its rayon pool on one thread (the reference of the pixels) |
 | `petunia-jpeg-xr` | petunia-jpeg-xr (MPL-2.0; a dependency of this crate only) |
@@ -36,7 +36,7 @@ out of the reduced scales unless its library decodes them (lamelle-jxr, jxr, jxr
 - Every decoder decodes each file of a corpus into a buffer in the image's own pixel format, at
   full size, 1/4 and 1/16 (`--scales`).
 - All the files of a corpus are in memory. A measurement is a child process, with
-  `RAYON_NUM_THREADS=1`: two warm-up passes, then `--reps` timed passes. The child reports the
+  `RAYON_NUM_THREADS=1`: one untimed decode of each file (to keep those the decoder reads), two warm-up passes, then `--reps` timed passes. The child reports the
   median pass and its peak resident memory.
 - A run makes `--rounds` rounds. In each round, every decoder is measured once, in an order that
   rotates. The result is the median of the rounds.
@@ -46,6 +46,9 @@ out of the reduced scales unless its library decodes them (lamelle-jxr, jxr, jxr
 
 - A row's scenario names the scale and the processor family: `1/1 x86_64`, `1/4 aarch64`,
   `1/16 wasm32`.
+  Its `cpu` is the processor, and `level` the instruction set that lamelle-jxr says it used.
+  GitHub's processors change from run to run: some runs have rows of AVX-512, others do not. A
+  pull request's report has a kernel `avx512` too, where both builds have it.
 
 Results go to `--out`: `cells.tsv` (one line per measured cell), `results.md` (the tables),
 `summary.json` (the rows that the site reads: `lib`, `slide` (the corpus), `scenario`, `variant`,

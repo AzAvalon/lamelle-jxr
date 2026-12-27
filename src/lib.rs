@@ -28,3 +28,15 @@ pub use options::{DecodeOptions, Limits, PixelFormat, Region, Scale};
 #[cfg(feature = "simd")]
 #[allow(unsafe_code)]
 mod simd;
+
+/// The instruction set of the kernels in this process: `scalar`, `sse2`, `avx2`, `avx512`,
+/// `neon` or `simd128`. For the benchmarks: not part of
+/// the API.
+#[doc(hidden)]
+#[must_use]
+pub fn simd_level() -> &'static str {
+    #[cfg(feature = "simd")]
+    return simd::Isa::current().name();
+    #[cfg(not(feature = "simd"))]
+    "scalar"
+}
