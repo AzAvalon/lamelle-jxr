@@ -185,7 +185,7 @@ fn main() -> ExitCode {
     match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => {
-            eprintln!("lamelle-jxr's pixels differ from jxr's: failed");
+            eprintln!("lamelle-jxr failed the pixel check against jxr, or while timed: failed");
             ExitCode::FAILURE
         }
         Err(error) => {
@@ -229,12 +229,15 @@ mod native {
         data: &[Vec<u8>],
         reference: &[Vec<u8>],
         scale: Scale,
-    ) -> Result<String, Error> {
+    ) -> Result<(String, Vec<bool>), Error> {
         let mut decoder = decoder(id)?;
+        let mut decoded = Vec::new();
         let (mut differ, mut largest, mut failed) = (0, 0_i64, 0);
         let mut out = Vec::new();
         for (file, expected) in data.iter().zip(reference) {
-            if decoder.decode(file, scale, &mut out).is_err() {
+            let ok = decoder.decode(file, scale, &mut out).is_ok();
+            decoded.push(ok);
+            if !ok {
                 failed += 1;
                 continue;
             }
@@ -249,11 +252,12 @@ mod native {
                 );
             }
         }
-        Ok(if differ == 0 && failed == 0 {
+        let text = if differ == 0 && failed == 0 {
             "same".into()
         } else {
             format!("{differ} differ (max byte diff {largest}), {failed} refused")
-        })
+        };
+        Ok((text, decoded))
     }
 
     pub fn run(args: &[String]) -> Result<bool, Error> {
@@ -333,8 +337,10 @@ mod native {
                         .map(|(id, cmd)| (id.clone(), None, Some(cmd.clone()))),
                 );
                 let mut parities = Vec::new();
+                // the files each decoder decodes
+                let mut decodes = Vec::new();
                 for (id, _, command) in &ids {
-                    let parity = match command {
+                    let (parity, decoded) = match command {
                         None => parity(id, &data, &reference, scale)?,
                         Some(command) => external_parity(command, &list, &reference, scale)?,
                     };
@@ -343,12 +349,15 @@ mod native {
                         ok = false;
                     }
                     parities.push(parity);
+                    decodes.push(decoded);
                 }
                 let mut times = vec![Vec::new(); ids.len()];
                 // the instruction set each decoder says it used
                 let mut levels = vec!["-".to_string(); ids.len()];
                 let mut peaks = vec![0.0_f64; ids.len()];
                 let mut mins = vec![f64::INFINITY; ids.len()];
+                // the decoders that failed while timed
+                let mut broken = vec![false; ids.len()];
                 for round in 0..rounds {
                     for k in 0..ids.len() {
                         let at = (round + k) % ids.len();
@@ -366,15 +375,22 @@ mod native {
                                 };
                                 let output = child.output()?;
                                 if !output.status.success() {
-                                    return Err(format!(
-                                        "{id}: {}",
-                                        String::from_utf8_lossy(&output.stderr)
-                                    )
-                                    .into());
+                                    Err(Error::from(
+                                        String::from_utf8_lossy(&output.stderr).into_owned(),
+                                    ))
+                                } else {
+                                    Ok(String::from_utf8(output.stdout)?)
                                 }
-                                String::from_utf8(output.stdout)?
                             }
-                            Some(command) => external_time(command, &list, &reps, scale)?,
+                            Some(command) => external_time(command, &list, &reps, scale),
+                        };
+                        let line = match line {
+                            Ok(line) => line,
+                            Err(error) => {
+                                eprintln!("{name} {id}: round {round} failed: {error}");
+                                broken[at] = true;
+                                continue;
+                            }
                         };
                         if let Some(level) = line.split_whitespace().nth(4) {
                             levels[at] = level.into();
@@ -393,20 +409,32 @@ mod native {
                         times[at].push(ms / count);
                     }
                 }
+                for (at, (id, ..)) in ids.iter().enumerate() {
+                    if !broken[at] {
+                        continue;
+                    }
+                    times[at].clear();
+                    if parities[at] == "same" {
+                        parities[at] = "timing failed".into();
+                    }
+                    if id.starts_with("lamelle-jxr") {
+                        eprintln!("{name} {} {id}: timing failed", scale.name());
+                        ok = false;
+                    }
+                }
                 let times_by_round = times.clone();
                 let medians: Vec<f64> = times.iter_mut().map(|it| median(it)).collect();
                 // the first jxr, native or external, is the reference of the ratios
-                let jxr_ms = ids
+                let jxr_at = ids.iter().position(|(id, ..)| lib(id) == "jxr");
+                let sizes = data
                     .iter()
-                    .position(|(id, ..)| lib(id) == "jxr")
-                    .map_or(f64::NAN, |at| medians[at]);
-                let mpix = data
-                    .iter()
-                    .map(|file| pixels(file, scale).map(|it| it as f64))
-                    .sum::<Result<f64, _>>()?
-                    / 1e6;
+                    .map(|file| pixels(file, scale).map(|it| it as f64 / 1e6))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mpix = sizes.iter().sum();
                 for (at, (id, _, command)) in ids.iter().enumerate() {
                     let per_file = medians[at];
+                    let (decoded, decoded_mpix) = of_decoded(&sizes, &decodes[at]);
+                    let x_jxr = ratio(jxr_at, at, &decodes, &medians);
                     rows.push(row(&Row {
                         id,
                         command: command.is_some(),
@@ -416,8 +444,10 @@ mod native {
                         scenario: &format!("{} {platform}", scale.fraction()),
                         files: data.len(),
                         mpix,
+                        decoded,
+                        decoded_mpix,
                         per_file,
-                        ratio: jxr_ms / per_file,
+                        ratio: x_jxr,
                         peak: peaks[at],
                         rounds: &times_by_round[at],
                         pixels: &parities[at],
@@ -437,7 +467,7 @@ mod native {
                         "| {name} ({}) | {} | {id} | {per_file:.2} | {:.2} | {} |",
                         data.len(),
                         scale.name(),
-                        jxr_ms / medians[at],
+                        x_jxr,
                         parities[at]
                     )?;
                 }
@@ -473,6 +503,9 @@ mod native {
         scenario: &'a str,
         files: usize,
         mpix: f64,
+        /// The files the decoder decodes, and their pixels.
+        decoded: usize,
+        decoded_mpix: f64,
         per_file: f64,
         ratio: f64,
         peak: f64,
@@ -519,12 +552,13 @@ mod native {
             cell.peak
         };
         format!(
-            r#"{{{head},"status":"ok","tiles":{},"mpix":{:.3},"corpus_ms":{:.3},"ms_per_tile":{:.4},"mpx_per_s":{:.1},"x_vs_jxr":{},"rss_peak_mib":{},"rounds_ms":[{rounds}],"pixels":"{check}"}}"#,
+            r#"{{{head},"status":"ok","tiles":{},"decoded":{},"mpix":{:.3},"corpus_ms":{:.3},"ms_per_tile":{:.4},"mpx_per_s":{:.1},"x_vs_jxr":{},"rss_peak_mib":{},"rounds_ms":[{rounds}],"pixels":"{check}"}}"#,
             cell.files,
+            cell.decoded,
             cell.mpix,
             cell.per_file * files,
             cell.per_file,
-            cell.mpix / files / cell.per_file * 1e3,
+            cell.decoded_mpix / cell.decoded as f64 / cell.per_file * 1e3,
             json_number(cell.ratio),
             json_number(peak),
         )
@@ -591,7 +625,7 @@ mod native {
         files: &[PathBuf],
         reference: &[Vec<u8>],
         scale: Scale,
-    ) -> Result<String, Error> {
+    ) -> Result<(String, Vec<bool>), Error> {
         let output = Command::new("sh")
             .arg("-c")
             .arg(format!("{command} \"$@\""))
@@ -601,17 +635,45 @@ mod native {
             .output()?;
         let text = String::from_utf8(output.stdout)?;
         let hashes: Vec<&str> = text.lines().collect();
+        // a file without a line differs; `failed`: refused
+        let decoded: Vec<bool> = (0..reference.len())
+            .map(|at| hashes.get(at).is_none_or(|hash| hash.trim() != "failed"))
+            .collect();
+        let refused = decoded.iter().filter(|ok| !**ok).count();
         let differ = reference
             .iter()
-            .zip(&hashes)
-            .filter(|(pixels, hash)| format!("{:016x}", fnv1a64(pixels)) != hash.trim())
-            .count()
-            + reference.len().saturating_sub(hashes.len());
-        Ok(if differ == 0 {
+            .enumerate()
+            .filter(|&(at, pixels)| {
+                decoded[at]
+                    && hashes
+                        .get(at)
+                        .is_none_or(|hash| format!("{:016x}", fnv1a64(pixels)) != hash.trim())
+            })
+            .count();
+        let text = if differ == 0 && refused == 0 {
             "same".into()
         } else {
-            format!("{differ} differ from jxr")
-        })
+            format!("{differ} differ from jxr, {refused} refused")
+        };
+        Ok((text, decoded))
+    }
+
+    /// The number of files a decoder decodes, and their total of `sizes`.
+    fn of_decoded(sizes: &[f64], decoded: &[bool]) -> (usize, f64) {
+        let of: Vec<f64> = sizes
+            .iter()
+            .zip(decoded)
+            .filter_map(|(&size, &ok)| ok.then_some(size))
+            .collect();
+        (of.len(), of.iter().sum())
+    }
+
+    /// The time of decoder `reference` over that of decoder `at`, if both decode the same files;
+    /// NaN otherwise.
+    fn ratio(reference: Option<usize>, at: usize, decodes: &[Vec<bool>], medians: &[f64]) -> f64 {
+        reference
+            .filter(|&it| decodes[it] == decodes[at])
+            .map_or(f64::NAN, |it| medians[it] / medians[at])
     }
 
     fn cpu_model() -> String {

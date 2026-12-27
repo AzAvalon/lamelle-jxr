@@ -53,7 +53,7 @@ out of the reduced scales unless its library decodes them (lamelle-jxr, jxr, jxr
 Results go to `--out`: `cells.tsv` (one line per measured cell), `results.md` (the tables),
 `summary.json` (the rows that the site reads: `lib`, `slide` (the corpus), `scenario`, `variant`,
 and the metrics `ms_per_tile`, `mpx_per_s`, `x_vs_jxr` and `rss_peak_mib`) and `results.jsonl`.
-The times are per file; `mpx_per_s` counts the pixels of the picture each scale gives.
+The times are per file; `mpx_per_s` counts the pixels of the picture each scale gives, over the files the decoder decodes.
 
 ## The site
 
