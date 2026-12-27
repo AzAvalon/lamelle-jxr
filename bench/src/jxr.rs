@@ -107,7 +107,15 @@ pub struct Lamelle {
 
 impl Unjxr for Lamelle {
     fn decode(&mut self, src: &[u8], scale: Scale, out: &mut Vec<u8>) -> Result<(), Error> {
+        // the format `Jxr` asks for, without alpha
+        let header = lamelle_jxr::read_header(src)?;
+        let wide = header.sample != lamelle_jxr::SampleType::U8;
         let options = lamelle_jxr::DecodeOptions {
+            format: match (header.channels, wide) {
+                (1, _) => lamelle_jxr::PixelFormat::Gray,
+                (_, false) => lamelle_jxr::PixelFormat::Bgr,
+                (_, true) => lamelle_jxr::PixelFormat::Rgb,
+            },
             scale: match scale {
                 Scale::Full => lamelle_jxr::Scale::Full,
                 Scale::Quarter => lamelle_jxr::Scale::Quarter,
@@ -118,14 +126,14 @@ impl Unjxr for Lamelle {
         let size = self.decoder.output_size(src, &options)?;
         let row = size.width as usize * size.channels;
         let count = row * size.height as usize;
-        if lamelle_jxr::read_header(src)?.sample == lamelle_jxr::SampleType::U8 {
-            out.resize(count, 0);
-            self.decoder.decode_into(src, &options, out, row)?;
-        } else {
+        if wide {
             self.wide.resize(count, 0);
             self.decoder
                 .decode_into_u16(src, &options, &mut self.wide, row)?;
             le16(&self.wide, out);
+        } else {
+            out.resize(count, 0);
+            self.decoder.decode_into(src, &options, out, row)?;
         }
         Ok(())
     }
