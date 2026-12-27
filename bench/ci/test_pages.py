@@ -46,6 +46,21 @@ class Versions(unittest.TestCase):
         found = pages.versions(pages.ROOT / "Cargo.lock")
         self.assertLessEqual(set(pages.DECODERS), set(found))
 
+    def test_the_version_of_the_benchmark_when_the_lock_file_holds_two(self):
+        lock = "".join(
+            f'[[package]]\nname = "{name}"\nversion = "{version}"\n{extra}\n'
+            for name, version, extra in (
+                ("jxr", "0.6.0", ""),
+                ("jxr", "0.5.3", ""),
+                ("petunia-jpeg-xr", "0.1.2", ""),
+                (pages.BENCH, "0.2.0", 'dependencies = ["jxr 0.6.0", "petunia-jpeg-xr"]'),
+            )
+        )
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "Cargo.lock"
+            path.write_text(lock, encoding="utf-8")
+            self.assertEqual(pages.versions(path), {"jxr": "0.6.0", "petunia-jpeg-xr": "0.1.2"})
+
     def test_without_a_lock_file(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(pages.versions(Path(d) / "Cargo.lock"), {})

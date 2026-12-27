@@ -53,7 +53,7 @@ export const SERIES = [
   { id: "lamelle-jxr-avx512", label: "lamelle-jxr, AVX-512", lib: "lamelle-jxr", storage: "mem", variant: "avx512", colour: "--lamelle-avx512" },
   { id: "lamelle-jxr-relaxed", label: "lamelle-jxr, relaxed-simd", lib: "lamelle-jxr", storage: "mem", variant: "relaxed", colour: "--lamelle-relaxed" },
   { id: "lamelle-jxr-scalar", label: "lamelle-jxr, scalar", lib: "lamelle-jxr", storage: "mem", variant: "scalar", colour: "--lamelle-scalar" },
-  { id: "jxr", label: "jxr 0.5", lib: "jxr", storage: "mem", variant: "plain", colour: "--jxr" },
+  { id: "jxr", label: "jxr", lib: "jxr", storage: "mem", variant: "plain", colour: "--jxr" },
   { id: "jxrlib", label: "jxrlib (C)", lib: "jxrlib", storage: "mem", variant: "plain", colour: "--jxrlib" },
   { id: "petunia-jpeg-xr", label: "petunia-jpeg-xr", lib: "petunia-jpeg-xr", storage: "mem", variant: "plain", colour: "--petunia" },
   { id: "openreadout-jpegxr", label: "openreadout-jpegxr", lib: "openreadout-jpegxr", storage: "mem", variant: "plain", colour: "--openreadout" },

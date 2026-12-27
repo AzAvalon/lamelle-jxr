@@ -51,13 +51,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "j2k-core"
+version = "0.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e952c7cb66087bfd152dd7e91a0e0e168f79cff1db2367b008e2b306518e0e55"
+dependencies = [
+ "libc",
+ "thiserror",
+ "windows-sys",
+]
+
+[[package]]
 name = "jxr"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e679c4f5499f4b02558daa128a79aa64e6808136fd3fc80fa8803afd1684532"
 dependencies = [
- "jxr-core",
- "jxr-native",
+ "jxr-core 0.5.1",
+ "jxr-native 0.5.3",
+ "rayon",
+ "thiserror",
+]
+
+[[package]]
+name = "jxr"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a6a14c86b5504713923d233dcfe4e9463efc73a7739d289f3d95ee8e313f213"
+dependencies = [
+ "jxr-core 0.6.0",
+ "jxr-native 0.6.0",
  "rayon",
  "thiserror",
 ]
@@ -68,7 +91,16 @@ version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ebbbaa060c5cc23ae03b32d24aeeaf9fe2ed96da319c6f74f8454f249c29845"
 dependencies = [
- "j2k-core",
+ "j2k-core 0.14.0",
+]
+
+[[package]]
+name = "jxr-core"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fcff8f73aae35a7a561f6082099d63936001211abdf385c8191c496c588bcea"
+dependencies = [
+ "j2k-core 0.15.1",
 ]
 
 [[package]]
@@ -84,7 +116,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ccef39b5547cc60b84be2082d88747f23b44b4cfeb3ebb2ad16a46ba28a0170"
 dependencies = [
  "fearless_simd",
- "jxr-core",
+ "jxr-core 0.5.1",
+ "jxr-math",
+ "rayon",
+]
+
+[[package]]
+name = "jxr-native"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "150b99823eaf650400b73b88e222a6fd114098c420429483f6cca5910c5aac1d"
+dependencies = [
+ "fearless_simd",
+ "jxr-core 0.6.0",
  "jxr-math",
  "rayon",
 ]
@@ -93,14 +137,14 @@ dependencies = [
 name = "lamelle-jxr"
 version = "0.2.0"
 dependencies = [
- "jxr",
+ "jxr 0.5.3",
 ]
 
 [[package]]
 name = "lamelle-jxr-bench"
 version = "0.2.0"
 dependencies = [
- "jxr",
+ "jxr 0.6.0",
  "lamelle-jxr",
  "openreadout-jpegxr",
  "petunia-jpeg-xr",

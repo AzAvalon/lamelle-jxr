@@ -20,8 +20,8 @@ shared and noisier, so their results are never compared with the numbers on this
   `bench/jxrlib/build.sh` with gcc -O2 and `-march=x86-64-v3` (x86-64) or `-mcpu=native` (arm64).
 - **Decoders:** lamelle-jxr, which picks its kernels at run time, and the same capped at its
   scalar code (`LAMELLE_JXR_SIMD=scalar`). jxr 0.5.3 with its rayon pool held to one thread
-  (`RAYON_NUM_THREADS=1`), petunia-jpeg-xr 0.1.2 and openreadout-jpegxr 0.4.0, each at its latest
-  release. jxrlib through `PKImageDecode::Copy`, as an external command.
+  (`RAYON_NUM_THREADS=1`), petunia-jpeg-xr 0.1.2 and openreadout-jpegxr 0.4.0, each the latest release
+  at the time of the run. jxrlib through `PKImageDecode::Copy`, as an external command.
 - **Method:** every file of a corpus is in memory and is decoded into a buffer in the image's own
   pixel format. Each measurement runs in its own process: two warm-up passes, then 5 timed passes,
   and the median pass counts. A run makes 9 rounds, with the decoders in turn, and the result is

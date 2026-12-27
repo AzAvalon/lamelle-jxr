@@ -11,10 +11,10 @@ publish = false
 [lints]
 workspace = true
 
-# lamelle-jxr, the jxr crate it derives from, petunia's (MPL-2.0, a dependency of this unpublished
-# crate only: deny.toml) and openreadout's, lamelle's decoder today.
+# lamelle-jxr, jxr (a later release than the 0.5.3 it derives from), petunia's (MPL-2.0, a
+# dependency of this unpublished crate only: deny.toml) and openreadout's, lamelle's decoder today.
 [dependencies]
 lamelle-jxr = { path = ".." , version = "0.2.0", features = ["avx512"] }
-jxr = { version = "0.5", default-features = false }
+jxr = { version = "0.6", default-features = false }
 petunia-jpeg-xr = { version = "0.1" }
 openreadout-jpegxr = { version = "0.4", default-features = false }
