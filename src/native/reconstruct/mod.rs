@@ -12,6 +12,7 @@ pub(crate) mod lanes;
 mod overlap;
 pub(crate) mod pipeline;
 mod sample_scale;
+mod shared_pictures;
 mod simd_dequant;
 mod strip;
 mod subsampled_overlap;

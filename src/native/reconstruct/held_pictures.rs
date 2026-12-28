@@ -1,10 +1,13 @@
 //! The sample scales a workspace keeps from one decode to the next.
 
+use std::sync::Arc;
+
 use crate::types::DecodeScale;
 
 use super::{
     ReconstructionConfig, ReconstructionError,
     sample_scale::{FlatPictures, Probe},
+    shared_pictures::SHARED,
 };
 
 /// Probes whose pictures a workspace keeps: components whose regions are five macroblocks or
@@ -22,7 +25,7 @@ const HELD_BYTES: usize = 640 * 1024;
 struct Held {
     config: ReconstructionConfig,
     resolution: DecodeScale,
-    pictures: FlatPictures,
+    pictures: Arc<FlatPictures>,
 }
 
 /// The pictures of the last probes measured, the latest first, by probe geometry and reduced
@@ -40,8 +43,8 @@ impl HeldPictures {
             })
     }
 
-    /// The pictures of `probe` at `resolution`: those kept, else those `measure` returns,
-    /// which are kept for the next component.
+    /// The pictures of `probe` at `resolution`: those kept here, else those another decoder
+    /// shared, else those `measure` returns, which are kept for the next component.
     pub(super) fn get_or_measure(
         &mut self,
         probe: &Probe,
@@ -55,7 +58,14 @@ impl HeldPictures {
         let index = match held {
             Some(index) => index,
             None => {
-                let pictures = measure()?;
+                let pictures = match SHARED.find(&probe.config, resolution) {
+                    Some(pictures) => pictures,
+                    None => {
+                        let pictures = Arc::new(measure()?);
+                        SHARED.keep(&probe.config, resolution, &pictures);
+                        pictures
+                    }
+                };
                 self.keep(Held {
                     config: probe.config.clone(),
                     resolution,
@@ -86,11 +96,13 @@ impl HeldPictures {
 
 #[cfg(test)]
 mod tests {
+    use super::HeldPictures;
     use crate::native::{
         CpuCapabilities,
         reconstruct::{
             LowMacroblock, ReconstructionConfig, TilePartition,
             pipeline::{ReconstructionPipelineWorkspace, reconstruct_reduced_with_cpu},
+            sample_scale::{FlatPictures, Probe},
         },
     };
     use crate::types::{BandPresence, DecodeScale, OverlapMode, QuantizerSet};
@@ -160,5 +172,44 @@ mod tests {
         let bytes: usize = held.iter().map(|held| held.pictures.retained_bytes()).sum();
         assert!(bytes <= 640 * 1024, "{bytes} bytes");
         assert!(workspace.retained_bytes() >= bytes);
+    }
+
+    #[test]
+    fn a_decoder_takes_the_pictures_another_measured() {
+        let config = ReconstructionConfig {
+            macroblock_origin_x: 0,
+            macroblock_origin_y: 0,
+            macroblocks_x: 1,
+            macroblocks_y: 1,
+            block_columns: 4,
+            block_rows: 4,
+            scale_after_first_transform: false,
+            overlap: OverlapMode::One,
+            tiles: TilePartition {
+                column_boundaries: vec![0, 1],
+                row_boundaries: vec![0, 1],
+                hard_boundaries: false,
+            },
+        };
+        let mut probe = Probe::new(&config, (4, 4)).unwrap();
+        // where no probe starts, so that no decode of another test takes these pictures
+        probe.config.macroblock_origin_x = 1;
+        let measured = || {
+            let mut measured = false;
+            HeldPictures::default()
+                .get_or_measure(&probe, DecodeScale::Quarter, || {
+                    measured = true;
+                    Ok(FlatPictures::with_samples(1))
+                })
+                .unwrap();
+            measured
+        };
+        // where the tests are threads of one process, another may hold the lock now and then
+        let shared = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            measured();
+            !measured()
+        });
+        assert!(shared);
     }
 }

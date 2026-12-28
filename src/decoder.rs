@@ -15,6 +15,10 @@ use crate::types::{
 /// A JPEG XR decoder. It keeps its working memory from one decode to the next: decoding many
 /// tiles with one `Decoder` allocates little after the first. It never starts a thread: tiles
 /// are independent, so a caller decodes them in parallel with one `Decoder` per thread.
+///
+/// The decoders of a process also share the small tables that scale the reduced resolutions of
+/// files coded with overlap filtering, at most 640 KiB of them, so that a new decoder does not
+/// measure them again. No decoder waits for another to read them.
 #[derive(Debug, Default)]
 pub struct Decoder {
     workspace: CpuDecodeWorkspace,
