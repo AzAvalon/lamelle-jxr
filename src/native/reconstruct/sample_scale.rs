@@ -160,6 +160,18 @@ impl FlatPictures {
     }
 }
 
+#[cfg(test)]
+impl FlatPictures {
+    /// Pictures of `samples` samples in a row, which scale nothing.
+    pub(super) fn with_samples(samples: usize) -> Self {
+        Self {
+            gain: 1,
+            terms: vec![FlatTerms::new(1, 0); samples],
+            stride: samples,
+        }
+    }
+}
+
 /// What the pictures of the probe hold at one sample.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct FlatTerms {
