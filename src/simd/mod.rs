@@ -21,6 +21,7 @@
 mod color;
 mod isa;
 mod lanes;
+mod level;
 mod low;
 mod macroblock;
 mod pack;
@@ -31,6 +32,7 @@ pub(crate) use isa::Isa;
 #[cfg(feature = "fuzzing")]
 pub(crate) use isa::{available as available_isas, with as with_isa};
 pub(crate) use lanes::filter_band;
+pub(crate) use level::scale_levels;
 pub(crate) use low::inverse_low;
 pub(crate) use macroblock::{inverse_macroblock, transforms_macroblocks};
 pub(crate) use pack::pack_u8;
