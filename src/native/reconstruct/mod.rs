@@ -7,6 +7,7 @@
 
 mod chroma;
 mod contract;
+mod held_pictures;
 pub(crate) mod lanes;
 mod overlap;
 pub(crate) mod pipeline;

@@ -8,6 +8,7 @@ use crate::native::CpuCapabilities;
 use super::{
     PlanarSamples, ReconstructionConfig, ReconstructionError,
     contract::LowCoefficients,
+    held_pictures::HeldPictures,
     lanes::{
         InverseTransform, PARALLEL_MACROBLOCKS, Postfilter, SimdReporter, apply_block, simd_used,
     },
@@ -18,19 +19,14 @@ use super::{
     transform::{inverse_chroma_420, inverse_chroma_422},
 };
 
-/// Probes whose pictures a workspace keeps: components whose regions are five macroblocks or
-/// more along each axis share one.
-const HELD_PROBES: usize = 4;
-
 /// Retained per-component transform buffers and recyclable output plane.
 #[derive(Debug, Default)]
 pub(crate) struct ReconstructionPipelineWorkspace {
     /// Block DC coefficients of a reduced reconstruction.
     dc_low_pass: Vec<[i32; 16]>,
     output_samples: Vec<i32>,
-    /// The pictures of the last probes measured, the latest first, by probe geometry and
-    /// reduced resolution: the scale of any component of the same probe.
-    flat_pictures: Vec<(ReconstructionConfig, DecodeScale, FlatPictures)>,
+    /// The sample scales of the last components of reduced resolution.
+    flat_pictures: HeldPictures,
     simd: ReconstructionSimd,
     reuses: u64,
     output_reuses: u64,
@@ -40,16 +36,14 @@ impl ReconstructionPipelineWorkspace {
     /// Bytes of storage retained, by capacity.
     pub(crate) fn retained_bytes(&self) -> usize {
         self.flat_pictures
-            .iter()
-            .fold(0usize, |sum, (_, _, pictures)| {
-                sum.saturating_add(pictures.retained_bytes())
-            })
-            .saturating_add(
-                self.flat_pictures.capacity()
-                    * size_of::<(ReconstructionConfig, DecodeScale, FlatPictures)>(),
-            )
+            .retained_bytes()
             .saturating_add(self.dc_low_pass.capacity() * size_of::<[i32; 16]>())
             .saturating_add(self.output_samples.capacity() * size_of::<i32>())
+    }
+
+    #[cfg(test)]
+    pub(super) const fn held_pictures(&self) -> &HeldPictures {
+        &self.flat_pictures
     }
 
     pub(crate) const fn simd(&self) -> ReconstructionSimd {
@@ -91,22 +85,10 @@ impl ReconstructionPipelineWorkspace {
             return Ok(());
         }
         let probe = Probe::new(config, units)?;
-        let held = self
-            .flat_pictures
-            .iter()
-            .position(|(held, scale, _)| *held == probe.config && *scale == resolution);
-        let index = match held {
-            Some(index) => index,
-            None => {
-                let pictures = FlatPictures::new(&probe, cpu, picture)?;
-                self.flat_pictures.truncate(HELD_PROBES - 1);
-                self.flat_pictures
-                    .insert(0, (probe.config.clone(), resolution, pictures));
-                0
-            }
-        };
-        self.flat_pictures[index]
-            .2
+        self.flat_pictures
+            .get_or_measure(&probe, resolution, || {
+                FlatPictures::new(&probe, cpu, picture)
+            })?
             .apply(&probe, cpu.executor(), &mut self.output_samples)
     }
 }
