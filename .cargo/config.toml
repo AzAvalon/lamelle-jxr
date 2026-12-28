@@ -1,6 +1,7 @@
 # x86-64-v3 (AVX2, BMI2, FMA; Haswell and later) by default, as in lamelle. Applies to builds of
 # this repository only: crates depending on lamelle-jxr set their own target CPU. The pixels do
-# not depend on it (integer arithmetic only); `make test-baseline-cpu` checks the x86-64 baseline.
+# not depend on it (integers, and doubles rounded as IEEE 754 says); `make test-baseline-cpu`
+# checks the x86-64 baseline.
 [target.x86_64-unknown-linux-gnu]
 rustflags = ["-C", "target-cpu=x86-64-v3"]
 

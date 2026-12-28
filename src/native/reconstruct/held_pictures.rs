@@ -43,6 +43,12 @@ impl HeldPictures {
             })
     }
 
+    /// The pictures kept, the latest first.
+    #[cfg(test)]
+    pub(super) fn pictures(&self) -> impl Iterator<Item = &FlatPictures> {
+        self.0.iter().map(|held| &*held.pictures)
+    }
+
     /// The pictures of `probe` at `resolution`: those kept here, else those another decoder
     /// shared, else those `measure` returns, which are kept for the next component.
     pub(super) fn get_or_measure(

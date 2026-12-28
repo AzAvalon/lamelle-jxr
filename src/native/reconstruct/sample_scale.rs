@@ -7,6 +7,7 @@ use super::{
     lanes::PARALLEL_SAMPLES,
     overlap::filter_regions,
     pipeline::{component_block_geometry, scale_boundaries},
+    rounding::{self, Factors},
 };
 use crate::native::{CpuCapabilities, analyze::analyze_component, executor::Executor};
 
@@ -149,6 +150,9 @@ pub(super) struct FlatPictures {
     gain: i64,
     /// The terms for each sample of the pictures, row-major.
     terms: Vec<FlatTerms>,
+    /// The same terms as factors in double precision, where every one of them is exact in
+    /// that form; empty otherwise.
+    factors: Vec<Factors>,
     /// Samples across the pictures.
     stride: usize,
 }
@@ -157,6 +161,7 @@ impl FlatPictures {
     /// Bytes of storage held, by capacity.
     pub(super) fn retained_bytes(&self) -> usize {
         self.terms.capacity() * size_of::<FlatTerms>()
+            + self.factors.capacity() * size_of::<Factors>()
     }
 }
 
@@ -167,6 +172,7 @@ impl FlatPictures {
         Self {
             gain: 1,
             terms: vec![FlatTerms::new(1, 0); samples],
+            factors: vec![Factors::new(1, 1, 0).unwrap(); samples],
             stride: samples,
         }
     }
@@ -252,7 +258,7 @@ impl FlatPictures {
         }
         // The coefficient of a flat image of `level` is its share of the
         // offset and `level` parts in `span` of its share of the rise.
-        let terms = rise
+        let terms: Vec<FlatTerms> = rise
             .into_iter()
             .zip(offset)
             .map(|(rise, offset)| {
@@ -264,9 +270,16 @@ impl FlatPictures {
             .ok_or(ReconstructionError::ArithmeticOverflow(
                 "reduced-resolution sample scale",
             ))?;
+        let gain = count * span;
+        let factors = terms
+            .iter()
+            .map(|term| Factors::new(gain, term.divisor, term.bias))
+            .collect::<Option<_>>()
+            .unwrap_or_default();
         Ok(Self {
-            gain: count * span,
+            gain,
             terms,
+            factors,
             stride,
         })
     }
@@ -295,14 +308,23 @@ impl FlatPictures {
         if samples.is_empty() {
             return Ok(());
         }
+        let gain = self.gain as f64;
         let scale_row = |(row, &flat_row): (&mut [i32], &usize)| {
-            let terms = &self.terms[flat_row * self.stride..][..self.stride];
-            row.iter_mut()
-                .zip(&probe.columns)
-                .try_for_each(|(sample, &column)| {
-                    *sample = terms[column].level(*sample, self.gain)?;
+            let start = flat_row * self.stride;
+            match self.factors.get(start..start + self.stride) {
+                Some(factors) if rounding::within_bound(row) => {
+                    rounding::scale_row(row, &probe.columns, factors, gain);
                     Ok(())
-                })
+                }
+                // the reference of the factors
+                _ => row
+                    .iter_mut()
+                    .zip(&probe.columns)
+                    .try_for_each(|(sample, &column)| {
+                        *sample = self.terms[start..][column].level(*sample, self.gain)?;
+                        Ok(())
+                    }),
+            }
         };
         // Rows are scaled a band of about `PARALLEL_SAMPLES` to a thread.
         let band_rows = (PARALLEL_SAMPLES / width).max(1);
@@ -460,10 +482,22 @@ const fn probe_offset(offset: usize, extent: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        FlatTerms, PROBE_EXTENT, Probe, ProbeAxis, ReconstructionConfig, TilePartition,
-        probe_offset,
+        FlatPictures, FlatTerms, PROBE_EXTENT, Probe, ProbeAxis, ReconstructionConfig,
+        TilePartition, probe_offset,
     };
-    use crate::types::OverlapMode;
+    use crate::native::{
+        CpuCapabilities,
+        executor::Executor,
+        reconstruct::{
+            LowMacroblock,
+            pipeline::{
+                ReconstructionPipelineWorkspace, component_block_geometry,
+                reconstruct_reduced_with_cpu,
+            },
+            rounding::{Factors, LEVEL_BOUND},
+        },
+    };
+    use crate::types::{BandPresence, DecodeScale, OverlapMode, QuantizerSet};
 
     #[test]
     fn a_region_keeps_its_ends_and_folds_its_middle_onto_the_probe() {
@@ -533,6 +567,228 @@ mod tests {
                         "{numerator} by {divisor}"
                     );
                 }
+            }
+        }
+    }
+
+    /// The pictures that a reduced decode of the geometry `config` measures.
+    fn measured(config: &ReconstructionConfig, resolution: DecodeScale) -> FlatPictures {
+        let macroblock = LowMacroblock {
+            dc_low_pass: [0; 16],
+            quantizers: QuantizerSet {
+                dc: 1,
+                low_pass: 1,
+                high_pass: 1,
+            },
+            bands: BandPresence::All,
+        };
+        let count = (config.macroblocks_x * config.macroblocks_y) as usize;
+        let mut workspace = ReconstructionPipelineWorkspace::default();
+        reconstruct_reduced_with_cpu(
+            &vec![macroblock; count],
+            config,
+            resolution,
+            CpuCapabilities::detect(),
+            &mut workspace,
+        )
+        .unwrap();
+        workspace.held_pictures().pictures().next().unwrap().clone()
+    }
+
+    /// Geometries of every shape of component, overlap, scaling and tiling, small and large.
+    fn geometries() -> Vec<ReconstructionConfig> {
+        let mut geometries = Vec::new();
+        let sizes: &[(u32, u32)] = if cfg!(miri) {
+            &[(2, 1)]
+        } else {
+            &[(1, 1), (4, 3), (5, 5), (8, 2), (32, 32), (41, 27)]
+        };
+        for (block_columns, block_rows) in [(4, 4), (2, 4), (2, 2)] {
+            for overlap in [OverlapMode::One, OverlapMode::Two] {
+                for scale_after_first_transform in [false, true] {
+                    for &(width, height) in sizes {
+                        for hard_boundaries in [false, true] {
+                            // a second column of tiles where there is room for one
+                            let mut column_boundaries = vec![0, width];
+                            if width > 3 {
+                                column_boundaries.insert(1, 3);
+                            }
+                            geometries.push(ReconstructionConfig {
+                                macroblock_origin_x: 0,
+                                macroblock_origin_y: 0,
+                                macroblocks_x: width,
+                                macroblocks_y: height,
+                                block_columns,
+                                block_rows,
+                                scale_after_first_transform,
+                                overlap,
+                                tiles: TilePartition {
+                                    column_boundaries,
+                                    row_boundaries: vec![0, height],
+                                    hard_boundaries,
+                                },
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        geometries
+    }
+
+    /// The terms of every geometry at both reduced resolutions, each once.
+    fn every_term() -> Vec<(i64, i64, i64)> {
+        let mut terms = std::collections::BTreeSet::new();
+        for config in geometries() {
+            for resolution in [DecodeScale::Quarter, DecodeScale::Sixteenth] {
+                let pictures = measured(&config, resolution);
+                assert_eq!(
+                    pictures.factors.len(),
+                    pictures.terms.len(),
+                    "a probe of a real geometry takes the checked path: {config:?}"
+                );
+                for term in &pictures.terms {
+                    terms.insert((pictures.gain, term.divisor, term.bias));
+                }
+            }
+        }
+        terms.into_iter().collect()
+    }
+
+    fn assert_factors_are_exact(gain: i64, divisor: i64, bias: i64, level: i32) {
+        let reference = FlatTerms::new(divisor, bias).level(level, gain).unwrap();
+        let factors = Factors::new(gain, divisor, bias).unwrap();
+        assert_eq!(
+            factors.level(level, gain as f64),
+            reference,
+            "level {level}, gain {gain}, divisor {divisor}, bias {bias}"
+        );
+    }
+
+    /// Levels at the ends of the range, about zero, and on both sides of the places where the
+    /// quotient steps.
+    fn telling_levels(gain: i64, divisor: i64, bias: i64, steps: i64) -> Vec<i32> {
+        let bound = i64::from(LEVEL_BOUND);
+        let mut levels = vec![-bound, 1 - bound, bound - 2, bound - 1];
+        levels.extend(-300..=300);
+        let last = bound * gain / divisor;
+        for index in 0..steps {
+            let quotient = match index {
+                0..8 => index - 4,
+                8..16 => last - (index - 8),
+                16..24 => (index - 16) - last,
+                _ => (index * 0x9e37_79b9 % (2 * last + 1)) - last,
+            };
+            // the first level whose quotient is at least `quotient`
+            let first = (quotient * divisor + bias + gain - 1).div_euclid(gain);
+            levels.extend([first - 1, first, first + 1]);
+        }
+        levels
+            .into_iter()
+            .filter(|level| (-bound..bound).contains(level))
+            .map(|level| level as i32)
+            .collect()
+    }
+
+    #[test]
+    fn the_factors_give_the_quotient_of_the_checked_terms() {
+        let steps = if cfg!(miri) { 30 } else { 2_000 };
+        for (gain, divisor, bias) in every_term() {
+            for level in telling_levels(gain, divisor, bias, steps) {
+                assert_factors_are_exact(gain, divisor, bias, level);
+            }
+        }
+    }
+
+    #[test]
+    fn the_factors_are_exact_up_to_their_bounds() {
+        let gain = 4_194_464;
+        for divisor in [
+            1 << 16,
+            (1 << 22) - 1,
+            1 << 23,
+            (1 << 49) + 1,
+            (1 << 50) - 1,
+        ] {
+            for bias in [
+                0,
+                1,
+                -1,
+                (1 << 48) - 1,
+                1 - (1 << 48),
+                divisor / 2,
+                -divisor,
+            ] {
+                if Factors::new(gain, divisor, bias).is_none() {
+                    continue;
+                }
+                for level in telling_levels(gain, divisor, bias, 500) {
+                    assert_factors_are_exact(gain, divisor, bias, level);
+                }
+            }
+        }
+    }
+
+    /// Every level below the bound against the checked terms, for every term of the
+    /// geometries: minutes in release on several processors.
+    #[test]
+    #[ignore = "exhaustive: run by hand in release"]
+    fn the_factors_give_the_quotient_at_every_level() {
+        let terms = every_term();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    let order = std::sync::atomic::Ordering::Relaxed;
+                    while let Some(&(gain, divisor, bias)) = terms.get(next.fetch_add(1, order)) {
+                        let bound = LEVEL_BOUND.cast_signed();
+                        for level in -bound..bound {
+                            assert_factors_are_exact(gain, divisor, bias, level);
+                        }
+                    }
+                });
+            }
+        });
+        println!("{} terms, every level of each", terms.len());
+    }
+
+    #[test]
+    fn a_scaled_picture_is_that_of_the_checked_terms() {
+        let bound = LEVEL_BOUND.cast_signed();
+        for config in geometries() {
+            for resolution in [DecodeScale::Quarter, DecodeScale::Sixteenth] {
+                let units = match resolution {
+                    DecodeScale::Quarter => component_block_geometry(&config).unwrap(),
+                    _ => (1, 1),
+                };
+                let probe = Probe::new(&config, units).unwrap();
+                let pictures = measured(&config, resolution);
+                let width = probe.columns.len();
+                // every third row has a level beyond the factors, and takes the checked path
+                let samples: Vec<i32> = (0..width * probe.rows.len())
+                    .map(|index| {
+                        if index % (3 * width) == width / 2 {
+                            bound + 5
+                        } else {
+                            (index as i32).wrapping_mul(0x9e37_79b1_u32 as i32) >> 12
+                        }
+                    })
+                    .collect();
+                let expected: Vec<i32> = samples
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &sample)| {
+                        let start = probe.rows[index / width] * pictures.stride;
+                        let term = pictures.terms[start + probe.columns[index % width]];
+                        term.level(sample, pictures.gain).unwrap()
+                    })
+                    .collect();
+                let mut scaled = samples;
+                pictures
+                    .apply(&probe, Executor::Sequential, &mut scaled)
+                    .unwrap();
+                assert!(scaled == expected, "{resolution:?} of {config:?}");
             }
         }
     }

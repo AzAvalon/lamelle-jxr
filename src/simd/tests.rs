@@ -4,6 +4,7 @@
 
 use super::isa;
 use crate::native::reconstruct::lanes::{BlockKernel, InverseTransform, Postfilter, apply_block};
+use crate::native::reconstruct::rounding::{self, Factors};
 use crate::native::reconstruct::{
     ComponentStrip, MacroblockSource, MacroblockView, ReconstructionConfig, ReconstructionError,
     TilePartition,
@@ -46,6 +47,48 @@ fn vector_isas() -> Vec<&'static str> {
         .into_iter()
         .filter(|it| *it != "scalar")
         .collect()
+}
+
+#[test]
+fn the_sample_scale_is_the_scalar_one() {
+    let mut rng = Rng(0x5ca1_e5ca);
+    let gain = 4_194_464;
+    let bound = rounding::LEVEL_BOUND;
+    for _ in 0..rounds() {
+        let factors: Vec<Factors> = (0..1 + rng.next() % 61)
+            .map(|_| {
+                let divisor = 4_000_000 + (rng.next() % (1 << 28)) as i64;
+                let bias = (rng.next() % (1 << 30)) as i64 - (1 << 29);
+                Factors::new(gain, divisor, bias).unwrap()
+            })
+            .collect();
+        let length = (rng.next() % 70) as usize;
+        let columns: Vec<usize> = (0..length)
+            .map(|_| (rng.next() % factors.len() as u64) as usize)
+            .collect();
+        let levels: Vec<i32> = (0..length)
+            .map(|_| {
+                // within the bound, and at its ends and zero now and then
+                let value = rng.value(bound);
+                match rng.next() % 16 {
+                    0 => 0,
+                    _ => value.clamp(-bound.cast_signed(), bound.cast_signed() - 1),
+                }
+            })
+            .collect();
+        let expected: Vec<i32> = levels
+            .iter()
+            .zip(&columns)
+            .map(|(&level, &column)| factors[column].level(level, gain as f64))
+            .collect();
+        for name in isa::available() {
+            let mut row = levels.clone();
+            isa::with(name, || {
+                rounding::scale_row(&mut row, &columns, &factors, gain as f64);
+            });
+            assert_eq!(row, expected, "{name}");
+        }
+    }
 }
 
 /// `LAMELLE_JXR_EXPECT_ISA` names a level that this run must cover: a processor or a build without

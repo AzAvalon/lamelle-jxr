@@ -11,6 +11,7 @@ mod held_pictures;
 pub(crate) mod lanes;
 mod overlap;
 pub(crate) mod pipeline;
+pub(crate) mod rounding;
 mod sample_scale;
 mod shared_pictures;
 mod simd_dequant;
